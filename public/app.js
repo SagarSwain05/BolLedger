@@ -555,10 +555,12 @@ function traceFill(ev, fresh = true) {
   el.className = `tcard ${tone}${fresh ? ' enter' : ''}`;
   const src = sid && String(sid).startsWith('SES') ? '🎙 voice' : sid === 'UPI-WEBHOOK' ? 'UPI' : 'console';
   pingZone('zone2');
+  const txId = name === 'commit_khata_dispatch' && status === 'COMMITTED' && !res.duplicate ? res.tx_id : null;
+  const undo = txId ? `<button class="btn s undo-btn" data-undo="${esc(txId)}">↶ Undo</button>` : '';
   const verified = !/Override verified/.test(ev.guardrail || '') ? ''
     : /\(console\)/.test(ev.guardrail) ? '<p class="verified">🛡 Credit given by a manual override. Recorded in the audit log.</p>'
     : '<p class="verified">🛡 You confirmed after hearing the credit warning. Recorded in the audit log.</p>';
-  el.innerHTML = `<p class="sum">${esc(summarize(name, status, res, args))}</p>${verified}
+  el.innerHTML = `<p class="sum">${esc(summarize(name, status, res, args))}</p>${verified}${undo}
     <div class="meta-line"><span>${src}</span><span>${new Date(ev.ts || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
       <span class="tech"><code class="fn">${esc(name)}()</code> <span class="badge ${esc(status)}">${esc(status)}</span> ${ms ?? '—'} ms</span></span></div>
     <details class="tech"><summary>Details</summary>
@@ -778,11 +780,17 @@ $('#manualForm').addEventListener('click', async (e) => {
   if (res.error) toast(`${res.status}: ${res.error}`, true);
 });
 document.addEventListener('click', async (e) => {
-  const el = e.target.closest('[data-pay],[data-voice],[data-bill],#approveRestock');
+  const el = e.target.closest('[data-pay],[data-voice],[data-bill],[data-undo],#approveRestock');
   if (!el) return;
   if (el.dataset.pay) await fetch(`/api/nudges/${el.dataset.pay}/pay`, { method: 'POST' });
   if (el.dataset.voice) playVoiceNote(el);
   if (el.dataset.bill) openBill(el.dataset.bill);
+  if (el.dataset.undo) {
+    if (!confirm('Undo this dispatch? Stock goes back and the khata entry is reversed (history is kept).')) return;
+    const r = await callTool('reverse_dispatch', { tx_id: el.dataset.undo, reason: 'UNDO_BUTTON' });
+    if (r.status === 'REVERSED') { el.replaceWith(Object.assign(document.createElement('small'), { textContent: '↶ Undone' })); toast(`Undone: ${r.quantity_restored} back in stock`); }
+    else toast(r.error || 'Could not undo', true);
+  }
   if (el.id === 'approveRestock') { el.disabled = true; const r = await callTool('place_restock_order', {}); toast(r.po_id ? `Restock order ${r.po_id} placed` : r.error || 'Could not place order', !r.po_id); }
 });
 

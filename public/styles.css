@@ -279,3 +279,5 @@ body.simple .tech { display: none !important; }
 .restock .line, .po .line { display: flex; justify-content: space-between; gap: 8px; }
 .restock .actions, .po .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 760px) { .wa-body { grid-template-columns: 1fr; } .wa .qr { justify-self: start; } }
+
+.tcard .undo-btn { margin-top: 6px; padding: 3px 10px; font-size: 12px; }
