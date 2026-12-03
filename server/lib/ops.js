@@ -19,7 +19,9 @@ export async function checkGemini() {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${config.liveModel}`, {
         headers: { 'x-goog-api-key': k }, signal: AbortSignal.timeout(5000),
       });
-      return { key: `#${i + 1} …${k.slice(-4)}`, ok: r.ok, http: r.status };
+      const out = { key: `#${i + 1} …${k.slice(-4)}`, ok: r.ok, http: r.status };
+      if (!r.ok) out.error = (await r.json().catch(() => ({})))?.error?.message?.slice(0, 200) || r.statusText;
+      return out;
     } catch (e) {
       return { key: `#${i + 1} …${k.slice(-4)}`, ok: false, http: 0, error: e.name };
     }

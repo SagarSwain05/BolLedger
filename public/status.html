@@ -73,7 +73,7 @@
         $('#dbDetail').textContent = `${s.db.tool_calls} tool calls · ${s.db.nudges} nudges`;
         $('#lat').textContent = s.db.latency.count ? s.db.latency.p50 + ' ms' : '—';
         $('#latDetail').textContent = s.db.latency.count ? `p90 ${s.db.latency.p90} ms · n=${s.db.latency.count}` : 'no voice turns yet';
-        $('#keys').textContent = (s.gemini.keys || []).map((k) => `${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}`).join('\n') || s.gemini.detail;
+        $('#keys').textContent = (s.gemini.keys || []).map((k) => `${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}${k.error ? '  ' + k.error : ''}`).join('\n') || s.gemini.detail;
         $('#errors').textContent = s.recentErrors.map((e) => `${e.ts}  [${e.where}]  ${e.message}`).join('\n') || 'none';
         $('#restartNote').textContent = s.restartEnabled ? '' : 'disabled: ADMIN_TOKEN not set';
       } catch {
