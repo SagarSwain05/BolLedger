@@ -34,15 +34,14 @@
       <div class="card kpi"><span>Live sessions</span><b id="sessions">—</b><small id="sessionDetail"></small></div>
       <div class="card kpi"><span>Memory (RSS)</span><b id="mem">—</b><small id="node"></small></div>
       <div class="card kpi"><span>Ledger</span><b id="tx">—</b><small id="dbDetail"></small></div>
+      <div class="card kpi"><span>Durable storage</span><b id="storage">—</b><small id="storageDetail"></small></div>
       <div class="card kpi"><span>Turn latency</span><b id="lat">—</b><small id="latDetail"></small></div>
     </div>
     <div class="card">
       <div class="card-head"><h2>Restart server</h2><small id="restartNote"></small></div>
-      <form class="restart" id="restartForm">
-        <input id="token" type="password" placeholder="Admin token (ADMIN_TOKEN)" autocomplete="current-password" />
-        <button class="btn danger">Restart now</button>
-      </form>
-      <p class="foot">The process exits cleanly and the host restarts it. Live voice sessions are told to reconnect. On the free tier, in-memory state resets and the SQLite data reseeds after a redeploy.</p>
+      <form class="restart" id="restartForm"><button class="btn danger" id="restartBtn">Restart now</button></form>
+      <p class="foot">Anyone can restart; restarts are limited to one every few minutes. The server flushes data to MongoDB, exits cleanly and the host brings it back within seconds.
+        On the free tier the service also <b>sleeps after ~15 min idle</b> and wakes on the next visit (first load ≈ 30–60 s).</p>
     </div>
     <div class="card"><div class="card-head"><h2>Gemini keys</h2></div><pre id="keys">—</pre></div>
     <div class="card"><div class="card-head"><h2>Recent errors</h2></div><pre id="errors">none</pre></div>
@@ -73,9 +72,14 @@
         $('#dbDetail').textContent = `${s.db.tool_calls} tool calls · ${s.db.nudges} nudges`;
         $('#lat').textContent = s.db.latency.count ? s.db.latency.p50 + ' ms' : '—';
         $('#latDetail').textContent = s.db.latency.count ? `p90 ${s.db.latency.p90} ms · n=${s.db.latency.count}` : 'no voice turns yet';
-        $('#keys').textContent = (s.gemini.keys || []).map((k) => `${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}${k.error ? '  ' + k.error : ''}`).join('\n') || s.gemini.detail;
+        $('#storage').textContent = s.storage.durable.startsWith('mongodb') ? (s.storage.connected ? 'MongoDB ✓' : 'MongoDB ✗') : 'none';
+        $('#storageDetail').textContent = s.storage.enabled ? `${s.storage.hydratedFrom === 'mongodb' ? 'restored from MongoDB' : 'seeded'} · ${s.storage.pending} pending · last sync ${s.storage.lastFlushAt ? new Date(s.storage.lastFlushAt).toLocaleTimeString() : '—'}${s.storage.lastError ? ' · ' + s.storage.lastError : ''}` : 'data resets on restart (set MONGODB_URI)';
+        const wait = s.restart.availableInSec;
+        $('#restartBtn').disabled = wait > 0;
+        $('#restartNote').textContent = wait > 0 ? `available in ${wait}s` : 'available';
+        $('#keys').textContent = (s.gemini.keys || []).map((k) => `Key ${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}${k.error ? '  ' + k.error : ''}`).join('\n') || s.gemini.detail;
         $('#errors').textContent = s.recentErrors.map((e) => `${e.ts}  [${e.where}]  ${e.message}`).join('\n') || 'none';
-        $('#restartNote').textContent = s.restartEnabled ? '' : 'disabled: ADMIN_TOKEN not set';
+
       } catch {
         failures++;
         $('#state').className = 'state down';
@@ -86,9 +90,10 @@
     $('#restartForm').onsubmit = async (e) => {
       e.preventDefault();
       if (!confirm('Restart the BolLedger server now?')) return;
-      const r = await fetch('/api/admin/restart', { method: 'POST', headers: { 'x-admin-token': $('#token').value } });
+      const r = await fetch('/api/restart', { method: 'POST' });
       const j = await r.json().catch(() => ({}));
       toast(j.message || j.error || r.status, !r.ok);
+      if (r.ok) { $('#state').className = 'state warn'; $('#state span').textContent = 'Restarting…'; }
     };
     load(true); setInterval(() => load(false), 5000);
   </script>

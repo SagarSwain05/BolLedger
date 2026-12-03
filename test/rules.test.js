@@ -164,6 +164,7 @@ test('daily brief aggregates the shift', async () => {
   assert.equal(b.risk_overrides, 1);
   assert.ok(b.low_stock_skus.some((k) => k.name.startsWith('Sugar')));
   assert.equal(b.top_overdue_buyer.name, 'Sharma General Store');
+  assert.equal(b.timezone, 'Asia/Kolkata');
 });
 
 test('errors are structured for Gemini (not thrown)', async () => {

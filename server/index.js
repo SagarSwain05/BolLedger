@@ -1,14 +1,16 @@
-// BolLedger server — zero npm dependencies (node:http, node:sqlite, built-in WebSocket client).
+// BolLedger server — node:http, node:sqlite (working store), built-in WebSocket client,
+// hand-written WebSocket server; MongoDB (optional) for durable persistence.
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { config, ROOT } from './lib/env.js';
 import { acceptUpgrade } from './lib/ws.js';
+import { allow, clientIp, sameOrigin } from './lib/ratelimit.js';
 import { getStore } from './erp/store.js';
+import { initPersistence, persistenceStatus, closePersistence } from './erp/persistence.js';
 import { executeTool, listDrafts, TOOL_NAMES } from './erp/rulesEngine.js';
-import { LiveSession, liveSessions } from './gemini/liveRelay.js';
-import { status, checkGemini, installProcessGuards, startKeepAlive, recordError } from './lib/ops.js';
-import { timingSafeEqual } from 'node:crypto';
+import { LiveSession, liveSessions, KEY_PATTERN } from './gemini/liveRelay.js';
+import { status, checkGemini, installProcessGuards, startKeepAlive, recordError, requestRestart, onBeforeExit, probeKey } from './lib/ops.js';
 
 const PUBLIC = path.join(ROOT, 'public');
 const MIME = {
@@ -27,9 +29,9 @@ function send(res, code, body, headers = {}) {
 
 async function readJson(req) {
   let size = 0; const chunks = [];
-  for await (const c of req) { size += c.length; if (size > 64 * 1024) throw new Error('Body too large'); chunks.push(c); }
+  for await (const c of req) { size += c.length; if (size > 64 * 1024) throw Object.assign(new Error('Body too large'), { http: 413 }); chunks.push(c); }
   if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('Invalid JSON'), { http: 400 }); }
 }
 
 // ---- Server-Sent Events: push live ERP state to every open dashboard ----
@@ -61,35 +63,53 @@ async function serveStatic(req, res, urlPath) {
   }
 }
 
+let shutdown = () => {};
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
+  const ip = clientIp(req);
   res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'same-origin');
   res.setHeader('permissions-policy', 'microphone=(self)');
   try {
+    // Every state-changing request: same-origin only (blocks cross-site abuse) + per-IP rate limit.
+    if (req.method === 'POST') {
+      if (!sameOrigin(req, config.allowedOrigins)) return send(res, 403, { error: 'Cross-origin request refused' });
+      if (!allow('write', ip, config.limits.writesPerMinute)) return send(res, 429, { error: 'Too many requests — slow down.' }, { 'retry-after': '60' });
+    }
+
     if (p === '/healthz') return send(res, 200, { ok: true, uptimeSec: Math.round(process.uptime()) });
     if (p === '/api/status' && req.method === 'GET') {
-      if (url.searchParams.has('refresh')) await checkGemini();
-      return send(res, 200, status({ store, liveSessions }));
+      if (url.searchParams.has('refresh') && allow('gemini-check', ip, 6)) await checkGemini();
+      return send(res, 200, status({ store, liveSessions, persistence: persistenceStatus() }));
     }
-    if (p === '/api/admin/restart' && req.method === 'POST') {
-      const token = process.env.ADMIN_TOKEN || '';
-      const given = Buffer.from(String(req.headers['x-admin-token'] || ''));
-      if (!token) return send(res, 403, { error: 'Restart disabled: set ADMIN_TOKEN on the server.' });
-      if (given.length !== token.length || !timingSafeEqual(given, Buffer.from(token))) return send(res, 401, { error: 'Invalid admin token' });
-      send(res, 202, { ok: true, message: 'Restarting — the host brings the service back in a few seconds.' });
-      // Exit non-zero so Render (or any supervisor) restarts the process.
-      setTimeout(() => shutdown(1, 'admin restart'), 200);
-      return;
+    if (p === '/api/restart' && req.method === 'POST') {
+      // Open to any visitor (no admin token), protected by a global cooldown + per-IP limit.
+      if (!allow('restart', ip, 2, 10 * 60000)) return send(res, 429, { error: 'Restart limit reached for this device. Try later.' });
+      const r = requestRestart(shutdown);
+      if (!r.ok) return send(res, 429, { error: `Server was restarted recently. Try again in ${r.retryInSec}s.`, retryInSec: r.retryInSec });
+      return send(res, 202, { ok: true, message: 'Restarting — the service comes back in a few seconds.' });
+    }
+    if (p === '/api/keys/verify' && req.method === 'POST') {
+      if (!allow('verify', ip, 10)) return send(res, 429, { error: 'Too many key checks.' });
+      const { apiKey } = await readJson(req);
+      if (!KEY_PATTERN.test(String(apiKey || ''))) return send(res, 400, { ok: false, error: 'That does not look like a Gemini API key.' });
+      const r = await probeKey(String(apiKey)); // checked, never stored or logged
+      return send(res, r.ok ? 200 : 400, { ok: r.ok, model: config.liveModel, error: r.ok ? undefined : r.error });
     }
     if (p === '/api/config' && req.method === 'GET') {
       return send(res, 200, {
-        model: config.liveModel, voice: config.voice, hasKey: !!config.geminiApiKey,
+        model: config.liveModel, voice: config.voice,
+        sharedKeyAvailable: config.allowSharedKey && config.geminiApiKeys.length > 0,
         nonBlockingTools: config.nonBlockingTools, merchant: config.merchant, tools: TOOL_NAMES, risk: config.risk,
+        pricing: config.pricing, limits: { sharedSessionMinutes: config.limits.sharedSessionMinutes },
+        durableStorage: persistenceStatus().enabled,
       });
     }
     if (p === '/api/state' && req.method === 'GET') return send(res, 200, state());
     if (p === '/api/events' && req.method === 'GET') {
+      if (sseClients.size > 200) return send(res, 503, { error: 'Too many dashboards open' });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
       res.write(`event: state\ndata: ${JSON.stringify({ changes: [{ reason: 'init' }], state: state() })}\n\n`);
       sseClients.add(res);
@@ -99,7 +119,7 @@ const server = http.createServer(async (req, res) => {
     const toolMatch = p.match(/^\/api\/tools\/([a-z_]+)$/);
     if (toolMatch && req.method === 'POST') {
       const args = await readJson(req);
-      const out = await executeTool(toolMatch[1], args, { sessionId: 'REST', callId: `rest-${Date.now()}` });
+      const out = await executeTool(toolMatch[1], args, { sessionId: 'CONSOLE', callId: `console-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` });
       return send(res, 200, out);
     }
     const payMatch = p.match(/^\/api\/nudges\/([A-Z0-9-]+)\/pay$/);
@@ -110,32 +130,52 @@ const server = http.createServer(async (req, res) => {
       const out = await executeTool('record_payment', { buyer_id: n.buyer_id, amount: n.amount, mode: 'upi', message_id: n.message_id }, { sessionId: 'UPI-WEBHOOK', callId: `upi-${n.message_id}` });
       return send(res, 200, out);
     }
-    if (p === '/api/reset' && req.method === 'POST') { store.seed(); return send(res, 200, { ok: true }); }
+    if (p === '/api/reset' && req.method === 'POST') {
+      if (!allow('reset', ip, 3)) return send(res, 429, { error: 'Too many resets.' });
+      store.seed();
+      return send(res, 200, { ok: true });
+    }
     if (p.startsWith('/api/')) return send(res, 404, { error: 'Unknown endpoint' });
     if (req.method === 'GET') return serveStatic(req, res, p);
     return send(res, 405, 'Method not allowed');
   } catch (err) {
+    if (err.http) return send(res, err.http, { error: err.message });
     console.error(err);
     recordError(`${req.method} ${p}`, err);
-    return send(res, 500, { error: err.message });
+    return send(res, 500, { error: 'Internal error' });
   }
 });
 
 server.on('upgrade', (req, socket) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname !== '/live') return socket.destroy();
-  const conn = acceptUpgrade(req, socket);
-  if (conn) new LiveSession(conn);
+  const ip = clientIp(req);
+  if (url.pathname !== '/live' || !sameOrigin(req, config.allowedOrigins)) return socket.destroy();
+  if (!allow('live', ip, config.limits.sessionStartsPerMinute)) {
+    socket.end('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+    return;
+  }
+  // Audio frames are 640 B at 50/s; cap payloads and message rate, drop silent connections.
+  const conn = acceptUpgrade(req, socket, { maxPayload: 256 * 1024, maxMessagesPerSec: 200, idleTimeoutMs: 90000 });
+  if (conn) new LiveSession(conn, { ip });
 });
 
-const shutdown = installProcessGuards({ server, liveSessions, store });
-
-server.listen(config.port, '0.0.0.0', () => {
-  console.log(`\n  BolLedger running → http://localhost:${config.port}`);
-  console.log(`  Gemini model: ${config.liveModel}  voice: ${config.voice}  keys: ${config.geminiApiKeys.length || 'MISSING (set GEMINI_API_KEYS in .env)'}`);
-  console.log(`  Database: ${config.dbPath}\n`);
-  startKeepAlive();
-  if (!process.env.NODE_TEST_CONTEXT) { checkGemini().catch(() => {}); setInterval(() => checkGemini().catch(() => {}), 5 * 60 * 1000).unref(); }
-});
+async function main() {
+  try {
+    const ps = await initPersistence(store);
+    console.log(`  Storage: SQLite working store + ${ps.enabled ? `MongoDB (${ps.hydratedFrom === 'mongodb' ? 'restored from MongoDB' : 'seeded & pushed'})` : 'no durable store (set MONGODB_URI)'}`);
+  } catch (err) {
+    console.error('  MongoDB unavailable — continuing on SQLite only:', err.message);
+    recordError('mongodb', err);
+  }
+  onBeforeExit(closePersistence);
+  shutdown = installProcessGuards({ server, liveSessions });
+  server.listen(config.port, '0.0.0.0', () => {
+    console.log(`\n  BolLedger running → http://localhost:${config.port}`);
+    console.log(`  Gemini model: ${config.liveModel}  voice: ${config.voice}  predefined keys: ${config.geminiApiKeys.length}  shared-key use: ${config.allowSharedKey ? 'allowed' : 'off (BYOK only)'}`);
+    startKeepAlive();
+    if (!process.env.NODE_TEST_CONTEXT) { checkGemini().catch(() => {}); setInterval(() => checkGemini().catch(() => {}), 5 * 60 * 1000).unref(); }
+  });
+}
+main();
 
 export default server;

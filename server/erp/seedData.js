@@ -1,3 +1,5 @@
+// overdueDays seeds an OPENING invoice whose due date is that many days before "today" (IST);
+// from then on ageing is computed from due dates, so it grows naturally day by day.
 // Realistic Tier-2/3 wholesale (Odisha / Hindi-belt) dataset.
 // Prices are GST-inclusive wholesale rates, as quoted at the counter.
 // Numbers match the demo script: Gupta Stores ₹45,000 due, 32 days overdue, ₹50,000 limit;
@@ -7,27 +9,27 @@ export const BUYERS = [
   {
     id: 'BUY-01', name: 'Gupta Stores', phone: '+919437000101', preferredLanguage: 'hi',
     aliases: ['Gupta Stores', 'Gupta Store', 'Gupta Ji', 'Gupta Kirana', 'Gupta', 'गुप्ता स्टोर्स', 'गुप्ता जी'],
-    creditLimit: 50000, currentDue: 45000, overdueDays: 32,
+    creditLimit: 50000, currentDue: 45000, overdueDays: 32, creditDays: 15, stateCode: '21', gstin: '21AAFPG1234K1Z2',
   },
   {
     id: 'BUY-02', name: 'Ramesh Traders', phone: '+919437000102', preferredLanguage: 'hi',
     aliases: ['Ramesh Traders', 'Ramesh Trader', 'Ramesh Bhai', 'Ramesh', 'रमेश ट्रेडर्स', 'ରମେଶ ଟ୍ରେଡର୍ସ'],
-    creditLimit: 200000, currentDue: 38000, overdueDays: 12,
+    creditLimit: 200000, currentDue: 38000, overdueDays: 12, creditDays: 30, stateCode: '21', gstin: '21AAKFR5678L1Z9',
   },
   {
     id: 'BUY-03', name: 'Mahapatra Kirana', phone: '+919437000103', preferredLanguage: 'or',
     aliases: ['Mahapatra Kirana', 'Mahapatra Babu', 'Mahapatra', 'Mohapatra', 'ମହାପାତ୍ର କିରାଣା', 'ମହାପାତ୍ର'],
-    creditLimit: 60000, currentDue: 8000, overdueDays: 5,
+    creditLimit: 60000, currentDue: 8000, overdueDays: 5, creditDays: 15, stateCode: '21', gstin: '',
   },
   {
     id: 'BUY-04', name: 'Lakshmi Provisions', phone: '+919437000104', preferredLanguage: 'en',
     aliases: ['Lakshmi Provisions', 'Laxmi Provisions', 'Lakshmi Store', 'Lakshmi', 'Laxmi', 'लक्ष्मी प्रोविजन्स', 'ଲକ୍ଷ୍ମୀ'],
-    creditLimit: 80000, currentDue: 0, overdueDays: 0,
+    creditLimit: 80000, currentDue: 0, overdueDays: 0, creditDays: 21, stateCode: '37', gstin: '37AABCL9012M1Z4', // Andhra Pradesh -> IGST
   },
   {
     id: 'BUY-05', name: 'Sharma General Store', phone: '+919437000105', preferredLanguage: 'hi',
     aliases: ['Sharma General Store', 'Sharma Store', 'Sharma Ji', 'Sharma', 'शर्मा जनरल स्टोर', 'शर्मा जी'],
-    creditLimit: 30000, currentDue: 34000, overdueDays: 74,
+    creditLimit: 30000, currentDue: 34000, overdueDays: 74, creditDays: 15, stateCode: '21', gstin: '',
   },
 ];
 

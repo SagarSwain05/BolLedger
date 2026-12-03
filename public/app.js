@@ -29,10 +29,45 @@ function setConn(state, text) {
 const cfg = await fetch('/api/config').then((r) => r.json());
 $('#merchantName').textContent = cfg.merchant.name;
 $('#modelPill').textContent = cfg.model;
-if (!cfg.hasKey) {
-  setConn('error', 'No API key');
-  $('#micHint').textContent = 'Set GEMINI_API_KEY in .env for live voice. The offline console still works.';
+// ---------------------------------------------------------------- bring-your-own Gemini key (browser-only storage)
+const KEY_STORE = 'bolledger.geminiKey';
+const loadKey = () => { try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; } };
+const saveKey = (k) => { try { k ? localStorage.setItem(KEY_STORE, k) : localStorage.removeItem(KEY_STORE); } catch {} };
+function renderKeyMode() {
+  const own = !!loadKey();
+  $('#keyMode').textContent = own ? 'Your key' : cfg.sharedKeyAvailable ? 'Demo key' : 'Add key';
+  $('#keyBtn').classList.toggle('primary', !own && !cfg.sharedKeyAvailable);
 }
+function openKeyDialog(msg) {
+  $('#keyInput').value = loadKey();
+  $('#keyMsg').textContent = msg || '';
+  $('#sharedNote').textContent = cfg.sharedKeyAvailable
+    ? `Without your own key, a shared demo key is used (sessions limited to ${cfg.limits.sharedSessionMinutes} min, few at a time).`
+    : 'This deployment has no shared key — a personal key is required for live voice.';
+  $('#keyDialog').showModal();
+}
+async function testKey(k) {
+  const r = await fetch('/api/keys/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey: k }) });
+  return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+}
+$('#keyBtn').addEventListener('click', () => openKeyDialog());
+$('#keyTest').addEventListener('click', async () => {
+  const k = $('#keyInput').value.trim();
+  $('#keyMsg').textContent = 'Checking…';
+  const r = await testKey(k);
+  $('#keyMsg').textContent = r.ok ? `✅ Key works with ${r.model}.` : `❌ ${r.error || 'Key rejected'}`;
+});
+$('#keySave').addEventListener('click', async () => {
+  const k = $('#keyInput').value.trim();
+  if (!k) { saveKey(''); renderKeyMode(); $('#keyDialog').close(); return; }
+  $('#keyMsg').textContent = 'Checking…';
+  const r = await testKey(k);
+  if (!r.ok) { $('#keyMsg').textContent = `❌ ${r.error || 'Key rejected'}`; return; }
+  saveKey(k); renderKeyMode(); $('#keyDialog').close(); toast('Your Gemini key is saved in this browser.');
+});
+$('#keyClear').addEventListener('click', () => { saveKey(''); $('#keyInput').value = ''; renderKeyMode(); $('#keyMsg').textContent = 'Removed from this browser.'; });
+renderKeyMode();
+if (!cfg.sharedKeyAvailable && !loadKey()) $('#micHint').textContent = 'Add your Gemini API key (🔑) for live voice. The offline console works without one.';
 
 // ---------------------------------------------------------------- local VAD + latency stopwatch
 // t0 = end of the merchant's speech (last voiced 20 ms frame); t1 = first model audio chunk.
@@ -150,13 +185,17 @@ function onEvent(m) {
   switch (m.type) {
     case 'hello': sessionId = m.sessionId; break;
     case 'status':
-      if (m.state === 'ready') { setConn('ready', `Live · ${m.setupMs} ms setup`); $('#tVad').textContent = 'listening'; sys('Gemini Live connected. Bolo!'); }
+      if (m.state === 'ready') { setConn('ready', `Live · ${m.keyMode === 'own' ? 'your key' : 'demo key'} · ${m.setupMs} ms`); $('#tVad').textContent = 'listening'; sys('Gemini Live connected. Bolo!'); }
       else if (m.state === 'connecting') setConn('connecting', 'Connecting…');
       else if (m.state === 'resuming') { setConn('resuming', 'Resuming…'); sys(m.detail); }
       else if (m.state === 'go_away') sys(`Gemini will rotate connection in ${m.timeLeft}; session resumption armed.`);
       else if (m.state === 'closed') setConn('', 'Closed');
       break;
-    case 'error': setConn('error', 'Error'); toast(m.message, true); sys(`⚠ ${m.message}`); break;
+    case 'error':
+      setConn('error', 'Error'); toast(m.message, true); sys(`⚠ ${m.message}`);
+      if (['NEED_API_KEY', 'BAD_KEY', 'SHARED_KEY_BUSY'].includes(m.code)) { stopLive(); openKeyDialog(m.message); }
+      if (['SESSION_TIME_LIMIT', 'TOO_MANY_SESSIONS', 'SERVER_RESTART'].includes(m.code)) stopLive(m.code === 'SERVER_RESTART' ? 'Server restarting' : 'Session ended');
+      break;
     case 'input_transcript': onInputTranscript(m.text); break;
     case 'output_transcript': onOutputTranscript(m.text); break;
     case 'interrupted':
@@ -175,11 +214,11 @@ function onEvent(m) {
 
 async function startLive() {
   try {
-    if (!cfg.hasKey) { toast('GEMINI_API_KEY missing on server — see README.', true); return; }
+    if (!cfg.sharedKeyAvailable && !loadKey()) return openKeyDialog('Add a key to start a live session.');
     ws = await connectWs();
     await audio.startMic(onMicFrame);
     applyAcousticControls();
-    ws.send(JSON.stringify({ type: 'start' }));
+    ws.send(JSON.stringify({ type: 'start', apiKey: loadKey() || undefined }));
     live = true;
     $('#micBtn').setAttribute('aria-pressed', 'true');
     $('#micHint').textContent = 'Live · speak naturally, interrupt any time · tap to end';
@@ -205,10 +244,10 @@ $('#textForm').addEventListener('submit', async (e) => {
   const text = $('#textInput').value.trim();
   if (!text) return;
   if (!ws || ws.readyState !== 1) {
-    if (!cfg.hasKey) return toast('Typed turns go to Gemini too — set GEMINI_API_KEY, or use the offline console.', true);
+    if (!cfg.sharedKeyAvailable && !loadKey()) return openKeyDialog('Typed turns go to Gemini too — add a key, or use the offline console.');
     ws = await connectWs();
     await audio.initPlayback();
-    ws.send(JSON.stringify({ type: 'start' }));
+    ws.send(JSON.stringify({ type: 'start', apiKey: loadKey() || undefined }));
     await new Promise((r) => setTimeout(r, 900));
   }
   agentBubble = null; userBubble = bubble('user', text); userBubble = null;
@@ -230,8 +269,8 @@ for (const id of ['#gateToggle', '#gateLevel', '#noiseLevel']) $(id).addEventLis
 drawScope($('#scope'), () => [audio.micAnalyser, audio.outAnalyser], ['#0f766e', '#2563eb']);
 
 // ---------------------------------------------------------------- usage / cost
-// Estimate only: native-audio pricing assumptions ($3/M audio in, $12/M audio out, ₹85/$), editable here.
-const PRICE = { inAudio: 3, outAudio: 12, inText: 0.5, outText: 2, fx: 85 };
+// Estimate only: per-1M-token prices + FX come from server config (PRICE_* / USD_INR env vars).
+const PRICE = { ...cfg.pricing, fx: cfg.pricing.usdInr };
 function renderUsage(u) {
   const pick = (details, mod) => (details || []).filter((d) => d.modality === mod).reduce((a, d) => a + (d.tokenCount || 0), 0);
   const inA = pick(u.promptTokensDetails, 'AUDIO'), outA = pick(u.responseTokensDetails, 'AUDIO');
@@ -248,7 +287,7 @@ const TOOL_LABEL = {
 };
 function toneOf(status) {
   if (['OK', 'COMMITTED', 'SENT', 'RECORDED', 'REVERSED'].includes(status)) return 'ok';
-  if (['RISK_WARNING', 'REQUIRES_CONFIRMATION', 'AMBIGUOUS_BUYER', 'AMBIGUOUS_SKU', 'FRACTIONAL_QUANTITY'].includes(status)) return 'warn';
+  if (['RISK_WARNING', 'REQUIRES_CONFIRMATION', 'CONFIRMATION_NOT_HEARD', 'EVALUATE_FIRST', 'AMBIGUOUS_BUYER', 'AMBIGUOUS_SKU', 'FRACTIONAL_QUANTITY'].includes(status)) return 'warn';
   return 'bad';
 }
 function traceStart(id, name, args) {
@@ -273,6 +312,7 @@ function traceFill(ev) {
   if (el.classList.contains('cancelled')) return;
   el.className = `tcard ${tone}`;
   const src = sid && String(sid).startsWith('SES') ? 'voice' : sid === 'UPI-WEBHOOK' ? 'upi webhook' : 'console';
+  pingZone('zone2');
   const g = ev.guardrail ? `<div class="guard ${tone === 'bad' ? 'bad' : tone === 'ok' ? 'ok' : ''}">⚠️ ${esc(ev.guardrail)}</div>` : '';
   el.innerHTML = `<header><code class="fn">${esc(name)}()</code><span class="meta"><span class="src">${src}</span><span class="badge ${esc(status)}">${esc(status)}</span><span class="ms">${ms ?? '—'} ms</span></span></header>
     <small>${esc(TOOL_LABEL[name] || '')}</small>
@@ -304,12 +344,12 @@ function renderKhata() {
   $('#khataBody').innerHTML = erp.buyers.map((b) => {
     const p = prev.get(b.id);
     const flash = p && (p.currentDue !== b.currentDue || p.riskStatus !== b.riskStatus) ? (b.currentDue > p.currentDue ? 'flash-warn' : 'flash-up') : '';
-    return `<tr class="${flash}"><td><b>${esc(b.name)}</b><small>${esc(b.id)} · ${({ hi: 'Hindi', or: 'Odia', en: 'English' })[b.preferredLanguage]}</small></td>
+    return `<tr class="${flash}"><td><b>${esc(b.name)}</b><small>${esc(b.id)} · ${({ hi: 'Hindi', or: 'Odia', en: 'English' })[b.preferredLanguage]} · ${b.creditDays} d terms</small></td>
       <td class="num">${inr(b.creditLimit)}</td><td class="num"><b>${inr(b.currentDue)}</b>${riskBar(b)}</td>
-      <td class="num">${b.overdueDays ? `${b.overdueDays} d` : '—'}</td><td><span class="badge ${b.riskStatus}">${b.riskStatus}</span></td></tr>`;
+      <td class="num">${b.overdueDays ? `${b.overdueDays} d<small>${inr(b.overdueAmount)}</small>` : '—'}${b.advanceBalance ? `<small class="adv">adv ${inr(b.advanceBalance)}</small>` : ''}</td><td><span class="badge ${b.riskStatus}">${b.riskStatus}</span></td></tr>`;
   }).join('');
   const total = erp.buyers.reduce((a, b) => a + b.currentDue, 0);
-  $('#khataFoot').textContent = `Total receivables ${inr(total)} · Rules: WARNING if overdue > ${cfg.risk.overdueDaysWarning} d or utilisation > ${cfg.risk.utilizationWarning * 100}% · BLOCKED if overdue > ${cfg.risk.overdueDaysBlocked} d or limit exhausted.`;
+  $('#khataFoot').textContent = `Total receivables ${inr(total)} · ageing per invoice due date (IST ${erp.today}) · Rules: WARNING if overdue > ${cfg.risk.overdueDaysWarning} d or utilisation > ${cfg.risk.utilizationWarning * 100}% · BLOCKED if overdue > ${cfg.risk.overdueDaysBlocked} d or limit exhausted.`;
 }
 function renderStock() {
   const prev = new Map((prevErp?.inventory || []).map((k) => [k.skuId, k]));
@@ -329,7 +369,7 @@ function renderLedger() {
     <li class="${t.status}"><span class="badge ${t.kind}">${t.kind}</span>
       <span><b>${esc(name(t.buyer_id))}</b> ${t.sku_id ? `· ${Math.abs(t.quantity)} × ${esc(sku(t.sku_id))}` : ''} · ${esc(t.payment_mode || '')}
         ${t.override_risk ? '<span class="badge WARNING">override</span>' : ''}${t.note ? `<small> ${esc(t.note)}</small>` : ''}
-        <small style="display:block">${esc(t.tx_id)} · ${time(t.ts)}${t.invoice?.invoiceNo ? ' · ' + esc(t.invoice.invoiceNo) : ''}</small></span>
+        <small style="display:block">${esc(t.tx_id)} · ${time(t.ts)}${t.invoice_no ? ' · ' + esc(t.invoice_no) : ''}${t.due_date && t.kind === 'DISPATCH' ? ' · due ' + esc(t.due_date) : ''}${t.allocations?.length ? ' · settled ' + t.allocations.map((a) => esc(a.invoice_no)).join(', ') : ''}</small></span>
       <span class="amt">${inr(t.amount)}</span></li>`).join('') : '<p class="empty">No transactions yet today.</p>';
 }
 function renderWa() {
@@ -346,12 +386,14 @@ function renderWa() {
   const v = tx.invoice, it = v.items[0];
   $('#gstPanel').innerHTML = `<div class="slip"><h3>TAX INVOICE · ${esc(v.seller.name)}</h3>
     <div class="r"><span>GSTIN ${esc(v.seller.gstin)}</span><span>${esc(v.invoiceNo)}</span></div>
-    <div class="r"><span>Bill to: ${esc(v.buyer.name)}</span><span>${esc(v.date)}</span></div><hr/>
+    <div class="r"><span>Bill to: ${esc(v.buyer.name)}</span><span>${esc(v.date)}</span></div>
+    <div class="r"><span>GSTIN ${esc(v.buyer.gstin || 'Unregistered')}</span><span>${v.dueDate ? 'Due ' + esc(v.dueDate) : ''}</span></div><hr/>
     <div class="r"><span>${esc(it.description)} (HSN ${esc(it.hsn)})</span></div>
     <div class="r"><span>${it.quantity} ${esc(it.unit)} × ${inr(it.rateInclTax)}</span><span>${inr(v.total)}</span></div><hr/>
     <div class="r"><span>Taxable value</span><span>${inr(v.taxableValue)}</span></div>
-    <div class="r"><span>CGST ${it.gstRate / 2}%</span><span>${inr(v.cgst)}</span></div>
-    <div class="r"><span>SGST ${it.gstRate / 2}%</span><span>${inr(v.sgst)}</span></div><hr/>
+    ${v.igst ? `<div class="r"><span>IGST ${it.gstRate}% (inter-state)</span><span>${inr(v.igst)}</span></div>`
+      : `<div class="r"><span>CGST ${it.gstRate / 2}%</span><span>${inr(v.cgst)}</span></div>
+    <div class="r"><span>SGST ${it.gstRate / 2}%</span><span>${inr(v.sgst)}</span></div>`}<hr/>
     <div class="r"><b>Total (${esc(v.paymentMode)})</b><b>${inr(v.total)}</b></div>
     <div class="r"><small>Place of supply ${esc(v.placeOfSupply)} · ${tx.status}</small></div></div>`;
 }
@@ -375,7 +417,7 @@ function renderBrief(b) {
       <div class="kpi"><span>Collected</span><b>${inr(b.payments_collected)}</b><small>${b.upi_nudges_sent} UPI nudges · ${inr(b.upi_nudge_amount)}</small></div>
       <div class="kpi"><span>Receivables</span><b>${inr(b.credit_exposure)}</b><small>${b.reversals} reversals</small></div>
     </div>
-    <p class="foot"><b>Top overdue:</b> ${b.top_overdue_buyer ? `${esc(b.top_overdue_buyer.name)} — ${inr(b.top_overdue_buyer.due)}, ${b.top_overdue_buyer.overdue_days} d` : '—'}</p>
+    <p class="foot"><b>Top overdue:</b> ${b.top_overdue_buyer ? `${esc(b.top_overdue_buyer.name)} — ${inr(b.top_overdue_buyer.overdue_amount)} overdue, ${b.top_overdue_buyer.overdue_days} d` : '—'} · <b>Overdue total:</b> ${inr(b.overdue_receivables)} · <b>Advances:</b> ${inr(b.advances_held)}</p>
     <p class="foot"><b>Blocked:</b> ${esc(b.blocked_buyers.join(', ') || '—')} · <b>Watch:</b> ${esc(b.warning_buyers.join(', ') || '—')}</p>
     <p class="foot"><b>Reorder now:</b> ${b.low_stock_skus.map((k) => `${esc(k.name)} (${k.stock_qty} ${esc(k.unit)})`).join(', ') || 'none'}</p>`;
 }
@@ -401,10 +443,26 @@ es.addEventListener('state', (ev) => {
     if (c.reason === 'reset') { traceCards.clear(); $('#trace').innerHTML = ''; toolCount = 0; $('#briefPanel').innerHTML = '<p class="empty">Brief cleared.</p>'; }
   }
   const lat = state.latency;
+  if (changes.some((c) => ['dispatch', 'payment', 'reversal', 'nudge', 'brief', 'cancellation'].includes(c.reason))) pingZone('zone3');
   if (lat?.count) $('#latStats').textContent = `p50 ${lat.p50} · p90 ${lat.p90} ms · n=${lat.count}`;
   render();
 });
 es.onerror = () => setConn(live ? 'error' : '', live ? 'State stream lost' : $('#connText').textContent);
+
+// ---------------------------------------------------------------- mobile zone switcher
+const zones = { zone1: $('.zone1'), zone2: $('.zone2'), zone3: $('.zone3') };
+let activeZone = 'zone1';
+function showZone(z) {
+  activeZone = z;
+  for (const [k, el] of Object.entries(zones)) el.classList.toggle('zone-active', k === z);
+  document.querySelectorAll('.zone-nav button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.zone === z);
+    if (b.dataset.zone === z) b.querySelector('.ping')?.setAttribute('hidden', '');
+  });
+}
+function pingZone(z) { if (z !== activeZone) document.querySelector(`.zone-nav [data-zone="${z}"] .ping`)?.removeAttribute('hidden'); }
+document.querySelectorAll('.zone-nav button').forEach((b) => b.addEventListener('click', () => showZone(b.dataset.zone)));
+showZone('zone1');
 
 // ---------------------------------------------------------------- tabs
 document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => {

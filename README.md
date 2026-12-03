@@ -4,12 +4,15 @@
 
 A wholesale merchant talks hands-free in a noisy godown, in Hinglish, Odia-English, Hindi or English.
 In one interruptible conversation BolLedger checks the buyer's credit risk and warehouse stock, warns before
-extending risky *udhaar*, posts the dispatch to the *khata* atomically, generates a GST slip, and sends a
+extending risky *udhaar*, posts the dispatch to the *khata* atomically, generates a GST invoice, and sends a
 WhatsApp UPI payment link in the buyer's language.
 
 > Track 4, Open Innovation: Real-World Voice AI with Google Gemini
 
-**Live app:** https://bolledger-app.onrender.com · **Server status:** https://bolledger-app.onrender.com/status.html
+**Live app:** https://bolledger-app.onrender.com · **Server status & restart:** https://bolledger-app.onrender.com/status.html
+(free tier: the service sleeps after ~15 min idle, and the first visit after that takes about 30–60 s to wake it)
+
+![tests](https://github.com/SagarSwain05/BolLedger/actions/workflows/test.yml/badge.svg)
 
 ---
 
@@ -20,206 +23,181 @@ extend fresh credit to buyers who are already overdue, because checking the ledg
 spend hours every night re-typing slips into accounts. Their hands are busy, the floor is loud, and the
 software assumes English keyboard fluency.
 
-## What BolLedger does
+## What it does
 
 ```
 Merchant: "Bhai, Gupta Stores ke liye 50 carton sarso tel pack kar do, aur unke khata mein daal do."
-  🔧 evaluate_credit_and_stock(buyer="Gupta Stores", sku="sarso tel", qty=50, unit="carton")  → RISK_WARNING (8 ms)
-Agent:    "Gupta Stores ka ₹45,000 due hai aur 32 days overdue hai. Credit limit ₹50,000 hai aur ye order
-           ₹46,000 ka hai. Kya udhaar par dispatch karein ya pehle UPI link bheju?"
+  🔧 evaluate_credit_and_stock(buyer="Gupta Stores", sku="sarso tel", qty=50, unit="carton")   → RISK_WARNING (6 ms)
+Agent:    "Gupta Stores ka ₹45,000 overdue hai 32 dinon se, aur inka credit limit ₹50,000 hai. Abhi 50 carton oil
+           ka order value ₹46,000 hai. Kya credit par dispatch karein ya pehle UPI link bhejen?"
 
 Merchant (interrupting): "50 nahi, sirf 20 carton karo credit pe, aur 20,000 ka UPI link WhatsApp pe bhej do."
-  🔧 commit_khata_dispatch(BUY-01, SKU-OIL-15, 20, credit, override_risk=true) → COMMITTED (5 ms)
-  🔧 send_whatsapp_upi_nudge(BUY-01, 20000)                                    → SENT (2 ms)   [parallel]
-Agent:    "20 carton mustard oil dispatch kar diya hai. Stock ab 100 cartons bache hain aur khata amount
-           ₹63,400 ho gaya hai. ₹20,000 ka UPI link WhatsApp par bhej diya hai."
-
-Merchant: "Aaj ka total hisaab aur low-stock alert batao."
-  🔧 get_daily_executive_brief() → OK
-Agent:    "Aaj ka total revenue ₹18,400 hai, saara credit par gaya hai. Collections abhi tak zero hai aur
-           Sugar ke 22 bore bache hain, threshold 25 hai."
+  🔧 commit_khata_dispatch(BUY-01, SKU-OIL-15, 20, credit, override_risk=true, draft_id=DRAFT-…)  → COMMITTED (5 ms)
+  🔧 send_whatsapp_upi_nudge(BUY-01, 20000)                                                     → SENT (2 ms)  [parallel]
+Agent:    "20 carton mustard oil dispatch kar diya hai. Stock ab 100 carton bacha hai, aur total khata balance
+           ₹63,400 ho gaya hai. ₹20,000 ka UPI payment link WhatsApp par bhej diya hai."
 ```
 
-*This is a real transcript from `gemini-3.8-live` through this codebase. Every number spoken came from a tool result.*
+*This is a real `gemini-3.8-live` transcript through this codebase. Every number spoken came from a tool result.
+The credit override was accepted only after the server verified that the merchant spoke after the warning.*
 
 ## Features
 
 | Capability | How |
 |---|---|
 | **Native audio-to-audio** | Gemini Live `BidiGenerateContent` over WebSocket, with 16 kHz PCM up and 24 kHz PCM down. There is no separate STT → LLM → TTS chain. |
-| **Code-switched Indic speech** | Hinglish, Odia-English, Hindi and English. Live code-switch detector pill. Entity-tagged transcripts (buyer, SKU, quantity, ₹). |
-| **Regional trade vocabulary** | Fuzzy matching tolerant of romanisation (`sarso tel` ≈ `sarson ka tel` ≈ `सरसों तेल` ≈ `ସୋରିଷ ତେଲ`). Unit families: bora, katta, peti, carton, tin, quintal, kg, with conversion (2 quintal of rice = 8 bora). |
-| **Pre-dispatch credit guardrails** | Deterministic rules engine. WARNING if overdue > 30 days or projected utilisation > 85 %. BLOCKED if overdue > 60 days or the limit is exhausted. A WARNING buyer needs explicit merchant confirmation. A BLOCKED buyer can't get credit at all. |
-| **Atomic ERP mutation** | SQLite transaction covers stock decrement, the immutable ledger entry, the due update and the GST invoice. It refuses to oversell, and a refused order makes no partial writes. |
-| **True barge-in** | Gemini `interrupted` flushes the playback ring buffer, and a local VAD ducks the agent instantly. The time from your speech onset until the agent is silent is shown on screen. |
-| **Tool-call cancellation rollback** | On `toolCallCancellation`, any committed dispatch is reversed by a compensating ledger entry, and any WhatsApp nudge is cancelled. |
-| **Voice undo** | "Galti ho gayi, last entry cancel karo" calls `reverse_dispatch`. The ledger history is preserved. |
-| **WhatsApp + UPI collections** | Polite reminder in Hindi, Odia or English, a `upi://pay` intent and a `wa.me` deep link. An optional webhook can feed a WhatsApp Business bridge. |
-| **GST slip** | GST-inclusive wholesale rate, back-calculated taxable value, CGST/SGST split, HSN, FY invoice numbering. |
-| **End-of-day owner brief** | Revenue, credit given, collections, nudges, risk overrides, receivables, risky buyers, reorder list. Spoken and shown as a card. |
-| **Latency telemetry** | Stopwatch from end of speech to first audio byte, with p50/p90 in the header. Per-tool execution time in ms. Token usage and cost estimate. |
-| **Acoustic resilience** | WebRTC noise suppression, echo cancellation and AGC, a 100 Hz high-pass filter, an optional noise gate, and tuned server VAD (high start sensitivity, low end sensitivity, 650 ms silence). A built-in **synthetic mandi-noise injector** (crowd, engine, horns) lets you demo robustness live. |
-| **Long shifts** | Context-window compression (sliding window), plus session resumption across Gemini `goAway` and dropped connections. |
-| **Multiple API keys** | Round-robin across keys, with automatic failover when a key hits quota or auth errors. |
-| **Operations** | `/healthz`, `/api/status`, a live status page, a token-protected restart, crash-safe auto-restart, graceful shutdown, and a free-tier keep-alive. |
+| **Code-switched Indic speech** | Hinglish, Odia-English, Hindi and English. Live code-switch pill. Entity-tagged transcripts (buyer, SKU, quantity, ₹). |
+| **Regional trade vocabulary** | Fuzzy matching tolerant of romanisation (`sarso tel` ≈ `sarson ka tel` ≈ `सरसों तेल` ≈ `ସୋରିଷ ତେଲ`). Units: bora, katta, peti, carton, tin, quintal, kg, with conversion. |
+| **Pre-dispatch credit guardrails** | WARNING if overdue > 30 days or projected utilisation > 85 %. BLOCKED if overdue > 60 days or the limit is exhausted. A BLOCKED buyer can't get credit at all. |
+| **Verified overrides** | A risky credit sale needs `override_risk`. For voice sessions the **server** checks that a warning for that buyer was generated, that the model started speaking it, and that the merchant spoke afterwards. A made-up "haan" from the model is refused (`CONFIRMATION_NOT_HEARD` / `EVALUATE_FIRST`). |
+| **Real invoice ageing** | Every credit sale gets a due date (buyer terms, or "15 din ke udhaar pe"). Overdue days and amount are computed daily in IST from the oldest unpaid invoice. |
+| **Payments** | Applied to the oldest invoice first. **Overpayments are kept as advance** and used first on the next credit sale. |
+| **Atomic, idempotent ERP writes** | SQLite transaction covers stock, the immutable ledger entry, the due and the GST invoice. A unique index on `(kind, tool_call_id)`, plus checks in code, means a call Gemini resends after a reconnect is never posted twice. |
+| **GST invoices** | GST-inclusive rates, HSN, CGST+SGST within the state, **IGST for out-of-state buyers**, buyer GSTIN, invoice numbers that **restart each financial year** (`BL/2026-27/00001`, IST). |
+| **True barge-in** | Gemini `interrupted` flushes the playback ring buffer, and a local VAD ducks the agent instantly. Time to silence is shown on screen. |
+| **Cancellation rollback** | On `toolCallCancellation`, a committed dispatch is reversed by a compensating entry. A nudge is cancelled, or marked `RECALL_NEEDED` if it was already delivered. |
+| **Voice undo** | "Galti ho gayi, last entry cancel karo" reverses **this counter's** last dispatch only. The ledger history is preserved. |
+| **WhatsApp + UPI collections** | Reminder in Hindi, Odia or English, a `upi://pay` intent and a `wa.me` link. An optional webhook can feed a WhatsApp Business bridge. |
+| **Owner brief** | IST day: revenue, credit given, collections, nudges, overrides, receivables, overdue, advances, risky buyers, reorder list. |
+| **Latency telemetry** | Stopwatch from end of speech to first audio byte, with p50/p90. Per-tool ms. Token and cost estimate (prices from config). |
+| **Acoustic resilience** | WebRTC NS/AEC/AGC, a 100 Hz high-pass filter, an optional noise gate, and tuned server VAD. A built-in **synthetic mandi-noise injector** lets you demo robustness live. |
+| **Long shifts** | Context-window compression, plus session resumption across Gemini `goAway` and dropped connections. |
+| **Bring your own key** | Visitors can paste their own Gemini key (🔑). It stays in their browser and is used only for their session. The predefined keys act as a capped shared demo key, or are switched off entirely with `ALLOW_SHARED_KEY=false`. |
+| **Durable storage** | MongoDB (e.g. Atlas free M0) mirrors every change, and the khata is restored on restart or redeploy. |
+| **Mobile layout** | On phones and tablets, a bottom bar switches between Voice, Trace and Khata, with a dot when something changes. |
 
 ## Architecture
 
 ```
-Browser (public/)                      Node server (server/)                          Google
-┌────────────────────────────┐ WS /live ┌──────────────────────────────┐   WSS     ┌──────────────────┐
-│ Mic → WebRTC NS/AEC/AGC    │─binary─► │ gemini/liveRelay.js          │ ───────►  │ Gemini Live API  │
-│ → HPF 100 Hz → worklet     │ PCM 16k  │ • API keys stay server-side  │ realtime  │ gemini-3.8-live  │
-│ 20 ms frames + local VAD   │          │ • setup: VAD, transcription, │ Input     │                  │
-│                            │◄─binary─ │   compression, resumption    │ ◄───────  │ audio, toolCall, │
-│ 24 kHz ring-buffer player  │ PCM 24k  │ • toolCall → rules engine    │           │ interrupted,     │
-│ flush on `interrupted`     │◄─JSON──  │   in-process (≈1–25 ms)      │ toolResp. │ toolCallCancel.  │
-│ latency stopwatch          │          │ • cancellation → rollback    │ ───────►  └──────────────────┘
-│                            │          ├──────────────────────────────┤
-│ 3-zone Command Center      │◄─SSE───  │ erp/store.js (node:sqlite)   │
-│ /status.html               │          │ khata · inventory · ledger · │
-└────────────────────────────┘          │ nudges · tool audit · latency│
-                                        └──────────────────────────────┘
+Browser (public/)                      Node server (server/)                              Google
+┌────────────────────────────┐ WS /live ┌──────────────────────────────────┐   WSS     ┌──────────────────┐
+│ Mic → WebRTC NS/AEC/AGC    │─binary─► │ gemini/liveRelay.js              │ ───────►  │ Gemini Live API  │
+│ → HPF 100 Hz → worklet     │ PCM 16k  │ • key in x-goog-api-key header   │ realtime  │ gemini-3.8-live  │
+│ 20 ms frames + local VAD   │          │ • own key (BYOK) or capped shared│ Input     │                  │
+│                            │◄─binary─ │ • VAD, transcripts, compression, │ ◄───────  │ audio, toolCall, │
+│ 24 kHz ring-buffer player  │ PCM 24k  │   resumption, key failover       │           │ interrupted,     │
+│ flush on `interrupted`     │◄─JSON──  │ • toolCall → rules engine (ms)   │ toolResp. │ toolCallCancel.  │
+│ latency stopwatch, 🔑 BYOK │          │ • cancellation → rollback        │ ───────►  └──────────────────┘
+│                            │          ├──────────────────────────────────┤
+│ 3-zone Command Center      │◄─SSE───  │ erp/rulesEngine.js  guardrails   │
+│ /status.html               │          │ erp/store.js  SQLite (ACID)      │──outbox──► MongoDB (durable)
+└────────────────────────────┘          └──────────────────────────────────┘  triggers   restore on boot
 ```
 
-**Zero npm dependencies.** Node ≥ 22.13: `node:http`, `node:sqlite` (ACID), the built-in `WebSocket` client,
-a hand-written RFC 6455 WebSocket server (`server/lib/ws.js`) and a vanilla-JS frontend with AudioWorklets.
-
-### Command Center (single screen)
-
-| Zone | Contents |
-|---|---|
-| **Left (30%): Acoustic & latency** | Mic orb with live waveform, ⚡ latency badge (p50/p90), barge-in stop time, language/code-switch pill, VAD state, noise controls, entity-tagged dual-stream transcript, typed-input fallback |
-| **Centre (35%): Gemini reasoning** | Draft-order card (discarded on barge-in), vertical tool-call timeline with the JSON arguments Gemini extracted, guardrail decision, status and ms; offline console |
-| **Right (35%): Live ERP** | Khata table (limit, due, utilisation bar, overdue, SAFE/WARNING/BLOCKED, flash on change), stock (low-stock badges), ledger, WhatsApp preview with UPI link, GST slip, owner brief |
+- **Working store:** `node:sqlite` gives real `BEGIN/COMMIT/ROLLBACK` transactions and microsecond reads, which keeps tool calls in the millisecond range.
+- **Durable store:** SQLite triggers queue every changed row in an `outbox` table. A debounced flusher upserts or deletes the matching MongoDB documents. On boot, if MongoDB has data, the working store is restored from it. Shutdown does a final flush.
+- **Dependencies:** one, the official `mongodb` driver. Everything else is built in: `node:http`, `node:sqlite`, the `WebSocket` client, a hand-written RFC 6455 server with payload caps, a flood guard and idle timeouts, and a vanilla-JS frontend with AudioWorklets.
 
 ### Project layout
 
 ```
 server/
-  index.js                 HTTP server: static, REST, SSE, /live upgrade, /healthz, /api/status, restart
-  lib/env.js               .env loader + config (no dotenv)
-  lib/ws.js                RFC 6455 WebSocket server (no ws)
-  lib/ops.js               status, Gemini key check, crash guards, graceful shutdown, keep-alive
-  gemini/liveRelay.js      Gemini Live session relay, tool dispatch, barge-in, rollback, resumption, key failover
+  index.js                    HTTP: static, REST, SSE, /live upgrade, /healthz, /api/status, /api/restart, key verify
+  lib/env.js  lib/time.js     config; IST dates & financial year
+  lib/ws.js   lib/ratelimit.js  WebSocket server (caps, flood guard, heartbeat); rate limits, origin check
+  lib/ops.js                  status, Gemini key probe, crash guards, graceful shutdown, restart cooldown
+  gemini/liveRelay.js         Gemini Live session relay, BYOK, caps, tool dispatch, barge-in, rollback, resumption
   gemini/toolDeclarations.js  8 function declarations
-  gemini/systemPrompt.js   vernacular persona + strict numeric grounding + order workflow
-  erp/store.js             SQLite schema, transactions, snapshot
-  erp/rulesEngine.js       deterministic tools & guardrails
-  erp/fuzzy.js             vernacular name/alias/unit resolution
-  erp/format.js            ₹ formatting, GST invoice, UPI intent, WhatsApp templates
-  erp/seedData.js          5 buyers, 6 SKUs (Odisha / Hindi-belt wholesale)
-public/
-  index.html, styles.css, app.js   Command Center
-  audio.js, audio/*.js             capture & playback worklets, mandi-noise injector
-  lang.js                          code-switch detector + entity tagging
-  status.html                      server status & restart
-test/                     rules tests + end-to-end live loop against a mock Gemini server
+  gemini/systemPrompt.js      vernacular persona + strict numeric grounding + order workflow
+  erp/store.js                SQLite schema (ageing, advances, outbox triggers), transactions
+  erp/persistence.js          MongoDB mirror + restore
+  erp/rulesEngine.js          deterministic tools & guardrails
+  erp/fuzzy.js  erp/format.js vernacular matching; ₹, GST invoice (CGST/SGST/IGST), UPI, WhatsApp templates
+public/                       Command Center, audio worklets, code-switch detector, status page
+test/                         rules · ledger correctness · live loop vs mock Gemini · MongoDB persistence
+.github/workflows/test.yml    CI: npm test against a MongoDB service container
 ```
 
 ### Tools exposed to Gemini
 
 | Tool | Behaviour |
 |---|---|
-| `evaluate_credit_and_stock` | Read-only. Resolves the buyer, SKU and unit. Returns stock, order value, due, overdue days, limit, projected utilisation, risk flag, reasons, suggested UPI collection |
-| `commit_khata_dispatch` | Atomic dispatch + khata + GST slip. Enforces the guardrails |
-| `send_whatsapp_upi_nudge` | Vernacular reminder + UPI intent + WhatsApp link |
-| `get_daily_executive_brief` | End-of-day aggregates |
-| `record_payment` | Money received; reduces the due and clears overdue when fully paid; marks the matching nudge PAID |
-| `reverse_dispatch` | Voice undo through a compensating entry |
-| `get_buyer_khata` / `get_stock` | Balance and stock questions |
+| `evaluate_credit_and_stock` | Read-only. Resolves the buyer, SKU and unit. Returns stock, value, due, overdue amount and days, advance, limit, projected utilisation, risk flag, reasons, suggested UPI collection (rounded up to ₹1,000), and a `draft_id` |
+| `commit_khata_dispatch` | Atomic dispatch + khata + GST invoice + due date. Enforces the guardrails and the verified override. Idempotent per call |
+| `send_whatsapp_upi_nudge` | Vernacular reminder + UPI intent + WhatsApp link. Idempotent per call |
+| `record_payment` | Oldest-invoice-first allocation, overpayment kept as advance, matching nudge marked PAID |
+| `reverse_dispatch` | Undo through a compensating entry; this counter's entries only |
+| `get_daily_executive_brief`, `get_buyer_khata`, `get_stock` | Summaries and lookups |
 
 ## Quick start
 
 ```bash
 git clone https://github.com/SagarSwain05/BolLedger.git && cd BolLedger
-cp .env.example .env          # set GEMINI_API_KEYS (one or more, comma-separated)
+npm ci
+cp .env.example .env          # optional: GEMINI_API_KEYS, MONGODB_URI
 npm start                     # → http://localhost:8080
+npm test                      # set MONGODB_TEST_URI to also run the MongoDB test
 ```
 
-Open it in Chrome or Edge, tap the mic orb and allow the microphone. With no key, the **Offline console**
-(centre column) runs every tool through REST, so the ERP, guardrails, GST slip and WhatsApp flow can still be demoed.
+Open it in Chrome or Edge, tap the mic orb and allow the microphone. Without any server key, click **🔑** and paste your own
+Gemini key. The **Offline console** (centre column) runs every tool without voice.
 
-```bash
-npm test        # 16 tests: rules engine + full live loop against a mock Gemini Live server
-npm run reset   # restore seed data
-```
-
-### Configuration (`.env`)
+Key settings (see `.env.example` for all):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GEMINI_API_KEYS` | none | Comma-separated keys (round-robin + failover). `GEMINI_API_KEY` also works |
-| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Also verified: `gemini-4-live` |
-| `GEMINI_VOICE` | `Aoede` | Prebuilt voice |
-| `GEMINI_VAD_SILENCE_MS` | `650` | End-of-speech silence; lower = faster, higher = fewer cut-offs |
-| `GEMINI_NON_BLOCKING_TOOLS` | `false` | Async function calling for read-only tools |
-| `ADMIN_TOKEN` | none | Enables `POST /api/admin/restart` and the Restart button |
-| `KEEP_ALIVE` | `false` | Self-ping `/healthz` every 10 min so a free instance doesn't sleep |
-| `BOLLEDGER_DB` | `data/bolledger.db` | SQLite path |
-| `MERCHANT_*`, `WHATSAPP_WEBHOOK_URL` | demo values | Invoice and UPI identity, optional WhatsApp bridge |
+| `GEMINI_API_KEYS` | none | Predefined shared demo keys (round-robin + failover) |
+| `ALLOW_SHARED_KEY` | `true` | `false` makes visitors bring their own key |
+| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | `gemini-4-live` is also verified: ~0.3 s faster, equally grounded |
+| `MONGODB_URI` / `MONGODB_DB` | none / `bolledger` | Durable storage. Without it, data resets on restart |
+| `KEEP_ALIVE` | `false` | `true` keeps a free instance awake (uses free hours) |
+| `MAX_SHARED_SESSIONS`, `MAX_SESSIONS_PER_IP`, `SHARED_SESSION_MAX_MIN` | 3 / 2 / 15 | Shared-key abuse limits |
+| `WRITES_PER_MIN`, `SESSION_STARTS_PER_MIN`, `RESTART_COOLDOWN_SEC` | 60 / 6 / 120 | Rate limits |
+| `PRICE_*`, `USD_INR` | 3 / 12 / 0.5 / 2, 85 | UI cost estimate |
 
 ## Deployment (Render free tier)
 
-The repo includes a `render.yaml` blueprint: a free web service in Singapore running Node 24, with health check `/healthz`
-and auto-deploy on push to `main`.
+`render.yaml` defines a free web service: Node 24, health check `/healthz`, auto-deploy on push to `main`, keep-alive off.
 
-> **Region matters:** the Gemini API rejects requests from Render's **Singapore** region ("User location is not
-> supported"). Use **Frankfurt** (as in `render.yaml`), Oregon, Ohio or Virginia. `/status.html` shows the exact per-key error if this happens.
+1. In Render, choose **New → Blueprint**, select this repo, and set the secrets `GEMINI_API_KEYS` and `MONGODB_URI`.
+2. **Region matters:** the Gemini API rejects requests from Render's **Singapore** region ("User location is not supported").
+   Use **Frankfurt** (as configured), Oregon, Ohio or Virginia. `/status.html` shows the exact per-key error.
+3. For MongoDB Atlas M0, allow access from `0.0.0.0/0` (Render free instances have no fixed IP). Use a database user with access to one database only.
 
-1. In Render, choose **New → Blueprint** and select this repo (or create a Web Service: build `npm install`, start `npm start`).
-2. Set the secret `GEMINI_API_KEYS`. `ADMIN_TOKEN` is generated automatically; copy it from the dashboard.
-3. Open `https://<service>.onrender.com`. Render gives you HTTPS, which browsers require for microphone access.
+### Status, restart, idling
 
-### Server status & restart
-
-| Endpoint | Use |
+| | |
 |---|---|
-| `GET /healthz` | Liveness probe. Render restarts the service if it fails |
-| `GET /api/status` | Uptime, version (git SHA), memory, live sessions, Gemini reachability per key, ledger counts, latency p50/p90, recent errors. Add `?refresh=1` to re-check Gemini |
-| `/status.html` | Status dashboard (auto-refresh 5 s) with a **Restart now** button |
-| `POST /api/admin/restart` | Header `x-admin-token: <ADMIN_TOKEN>`. Exits with code 1 and the host restarts the process |
+| `GET /healthz` | Liveness. Render restarts the service if it fails |
+| `GET /api/status` | Uptime, version, memory, live sessions (shared/own key), Gemini reachability per key (by position only, no key material), storage sync state, latency, recent errors |
+| `/status.html` | Dashboard with a **Restart now** button. No token; global cooldown plus a per-IP limit |
+| Idle | The service sleeps after ~15 min without traffic and the next request wakes it. The khata survives because it is restored from MongoDB |
+| Crash | Records the error, tells live clients to reconnect, flushes to MongoDB, exits non-zero. Render restarts it |
 
-Crash handling: an uncaught exception records the error, tells live clients to reconnect, and exits non-zero so Render restarts the service.
-On SIGTERM (redeploy) the server shuts down gracefully.
+## Security model (public demo, no login)
 
-**Free-tier caveats:** the instance sleeps after 15 min idle unless `KEEP_ALIVE=true` (one always-on service fits in
-Render's 750 free hours/month). The disk is ephemeral, so the SQLite ledger reseeds on every deploy or restart, which suits
-a demo. For production, attach a persistent disk or move to Postgres.
+- **Origin checks:** state-changing requests and `/live` accept only same-origin browsers (or `ALLOWED_ORIGINS`). Cross-site pages can't drive them.
+- **Rate limits:** per-IP limits on writes, session starts, key checks, resets and restarts. Restart also has a global cooldown.
+- **Shared-key limits:** concurrent and per-device caps plus a session time limit. A visitor's own key has no shared cap.
+- **Key handling:** Gemini keys travel in the `x-goog-api-key` header, never in URLs. Visitor keys are held only in memory for the session, are never stored or logged, and are never echoed back. `/api/status` exposes no key material.
+- **WebSocket:** 256 KB payload cap, 200 messages/s flood guard, 90 s idle timeout with heartbeat.
+- **Not included:** user accounts. Anyone with the URL can use the shared demo ledger, which is intended for a judged demo. A production deployment would add merchant login and a ledger per tenant (see `TASKS.md`).
 
 ## 60-second demo script
 
 1. Set **Inject mandi noise** to ~40 %. Say: *"Bhai, Gupta Stores ke liye 50 carton sarso tel pack kar do, aur unke khata mein daal do."*
-   The agent warns: 120 in stock, but ₹45,000 is 32 days overdue against a ₹50,000 limit. Credit or UPI link first?
-2. While it is still talking, say: *"Ruko ruko, 50 nahi, sirf 20 carton karo, aur ₹20,000 ka UPI link WhatsApp pe bhej do."*
-   Audio stops and the barge-in time appears. Two parallel tools run: stock 120 → 100, khata +₹18,400, WhatsApp card.
-3. *"Aaj ka total hisaab aur low-stock alert batao."* The agent speaks the brief and the Owner brief tab fills; sugar is flagged.
-4. Click **Simulate buyer paid** on the WhatsApp card. The due drops and the risk badge updates live.
+   The agent warns: ₹45,000 is 32 days overdue against a ₹50,000 limit. Credit or UPI link first?
+2. Interrupt: *"Ruko ruko, 50 nahi, sirf 20 carton karo, aur ₹20,000 ka UPI link WhatsApp pe bhej do."* Audio stops, the server verifies the
+   confirmation, and two parallel tools run: stock 120 → 100, khata +₹18,400 (due in 15 days), WhatsApp card.
+3. *"Aaj ka total hisaab aur low-stock alert batao."* The agent speaks the brief; sugar is flagged.
+4. Click **Simulate buyer paid**. The payment settles the oldest invoice first, and overdue drops live.
 
 ## Measured results
 
-Real `gemini-3.8-live` runs through this codebase (typed turns, so the timing excludes the VAD silence window):
+Real `gemini-3.8-live` runs (typed turns, so the timing excludes the VAD silence window):
 
 | Turn | Tools | Tool exec | First audio after turn sent |
 |---|---|---|---|
-| Order + risk check | `evaluate_credit_and_stock` | 8 ms | 1.46 s (includes the tool round-trip) |
-| Correction + dispatch + UPI | `commit_khata_dispatch` ∥ `send_whatsapp_upi_nudge` | 5 ms / 2 ms | 1.51 s |
-| Owner brief | `get_daily_executive_brief` | 24 ms | 1.33 s |
+| Order + risk check | `evaluate_credit_and_stock` | 6–12 ms | 1.4–1.6 s (includes the tool round-trip) |
+| Correction + dispatch + UPI | `commit_khata_dispatch` ∥ `send_whatsapp_upi_nudge` | 5 ms / 2 ms | 1.5–1.8 s |
+| Owner brief | `get_daily_executive_brief` | 24–117 ms | 1.3–1.4 s |
 
-`gemini-4-live` was ~0.3 s faster (0.99–1.28 s) and equally grounded; switch with `GEMINI_LIVE_MODEL=gemini-4-live`.
-The deployed instance (Render Frankfurt) measured 1.36–1.77 s for the same turns. For voice turns the on-screen
-latency also includes `GEMINI_VAD_SILENCE_MS`.
+For voice turns, the on-screen latency also includes `GEMINI_VAD_SILENCE_MS` (650 ms).
 
 ## Commercial viability
 
-- **Pricing:** ₹499/month per counter seat (SaaS). Gemini audio cost per voice transaction is roughly ₹0.30–0.40, which leaves high gross margin at ~40 transactions/day.
-  The token pill in the header estimates live cost; prices are set in `public/app.js`.
-- **Customer ROI:** credit check drops from 3–5 minutes (calling the accountant) to one voice turn. Nightly reconciliation goes away because the ledger is written in real time.
-  Pre-dispatch guardrails target bad-debt leakage.
-- **Fintech upside:** a verified, voice-logged B2B cashflow ledger is underwriting data for NBFC working-capital lending.
+- **Pricing:** ₹499/month per counter seat. Gemini audio cost per voice transaction is roughly ₹0.30–0.40, so margins stay high at about 40 transactions a day.
+- **Customer ROI:** a credit check drops from minutes to one voice turn, nightly reconciliation goes away, and pre-dispatch guardrails reduce bad-debt leakage.
+- **Fintech upside:** a verified, voice-logged B2B cashflow ledger with invoice ageing is underwriting data for NBFC working-capital loans.
 
-## Limits
-
-- Delivering WhatsApp messages needs a WhatsApp Business API bridge (`WHATSAPP_WEBHOOK_URL`). Out of the box you get a ready-to-send `wa.me` link and a UPI intent; there's no QR image.
-- Prices in the seed data are GST-inclusive wholesale rates (20 × ₹920 = ₹18,400 khata amount).
-- Market-size and leakage figures in the pitch come from the problem brief, not from measurements made by this project.
+Market-size and leakage figures in the pitch come from the problem brief, not from measurements made by this project.

@@ -39,11 +39,33 @@ export const config = {
     vpa: process.env.MERCHANT_UPI_VPA || 'bolledger.demo@okaxis',
     gstin: process.env.MERCHANT_GSTIN || '21ABCDE1234F1Z5',
     stateCode: '21', // Odisha
+    stateName: 'Odisha',
   },
   whatsappWebhook: process.env.WHATSAPP_WEBHOOK_URL || '',
+  // Persistence: MongoDB (durable) mirrors the SQLite working store. Optional.
+  mongoUri: process.env.MONGODB_URI || '',
+  mongoDb: process.env.MONGODB_DB || 'bolledger',
+  // Bring-your-own-key: visitors may supply their own Gemini key. If false, the predefined keys are never used.
+  allowSharedKey: bool(process.env.ALLOW_SHARED_KEY, true),
+  limits: {
+    sharedSessions: Number(process.env.MAX_SHARED_SESSIONS || 3), // concurrent sessions on predefined keys
+    sessionsPerIp: Number(process.env.MAX_SESSIONS_PER_IP || 2),
+    sharedSessionMinutes: Number(process.env.SHARED_SESSION_MAX_MIN || 15),
+    writesPerMinute: Number(process.env.WRITES_PER_MIN || 60),
+    sessionStartsPerMinute: Number(process.env.SESSION_STARTS_PER_MIN || 6),
+    restartCooldownSec: Number(process.env.RESTART_COOLDOWN_SEC || 120),
+  },
+  allowedOrigins: (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  // Cost estimate shown in the UI (USD per 1M tokens) + FX.
+  pricing: {
+    inAudio: Number(process.env.PRICE_IN_AUDIO || 3), outAudio: Number(process.env.PRICE_OUT_AUDIO || 12),
+    inText: Number(process.env.PRICE_IN_TEXT || 0.5), outText: Number(process.env.PRICE_OUT_TEXT || 2),
+    usdInr: Number(process.env.USD_INR || 85),
+  },
   risk: {
     overdueDaysWarning: 30,
     overdueDaysBlocked: 60,
     utilizationWarning: 0.85,
+    defaultCreditDays: 15,
   },
 };

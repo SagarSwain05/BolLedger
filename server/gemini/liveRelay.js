@@ -1,19 +1,23 @@
-// Browser <-> Gemini Live relay. Keeps GEMINI_API_KEY server-side and executes tool calls
-// in-process (no extra network hop), so tool latency is single-digit milliseconds.
+// Browser <-> Gemini Live relay. Keeps API keys server-side and executes tool calls in-process
+// (no extra network hop), so tool latency is single-digit milliseconds.
 //
 // Browser -> server:  binary = PCM16 mono 16 kHz audio frames
-//                     text   = JSON control {type:'start'|'text'|'audio_end'|'latency'|'stop'}
+//                     text   = JSON control {type:'start', apiKey?}|{type:'text'}|{type:'audio_end'}|{type:'latency'}|{type:'stop'}
 // Server -> browser:  binary = PCM16 mono 24 kHz model audio
 //                     text   = JSON events (transcripts, tool trace, interrupted, turn_complete, ...)
+//
+// Keys: a visitor may bring their own Gemini key (used for that session only, never stored or logged).
+// Otherwise the predefined keys are used (if ALLOW_SHARED_KEY), round-robin with failover, under session caps.
 import { randomUUID } from 'node:crypto';
 import { config } from '../lib/env.js';
 import { getStore } from '../erp/store.js';
-import { executeTool, rollbackToolCall, discardDrafts } from '../erp/rulesEngine.js';
+import { executeTool, rollbackToolCall, discardDrafts, noteUserInput, noteModelOutput, forgetSession } from '../erp/rulesEngine.js';
 import { toolDeclarations } from './toolDeclarations.js';
 import { systemPrompt } from './systemPrompt.js';
 
-let keyCursor = 0; // round-robin across configured keys
+let keyCursor = 0; // round-robin across predefined keys
 export const liveSessions = new Set();
+export const KEY_PATTERN = /^[A-Za-z0-9._-]{20,200}$/;
 
 const NB_TOOLS = new Set(['evaluate_credit_and_stock', 'get_daily_executive_brief', 'get_buyer_khata', 'get_stock']);
 
@@ -46,9 +50,12 @@ export function buildSetup(resumeHandle) {
   };
 }
 
+const countSessions = (pred) => [...liveSessions].filter(pred).length;
+
 export class LiveSession {
-  constructor(client) {
+  constructor(client, { ip = 'unknown' } = {}) {
     this.client = client;
+    this.ip = ip;
     this.id = `SES-${randomUUID().slice(0, 8)}`;
     this.upstream = null;
     this.ready = false;
@@ -56,27 +63,33 @@ export class LiveSession {
     this.resumeHandle = null;
     this.reconnects = 0;
     this.pendingCalls = new Map(); // callId -> {cancelled}
-    this.stats = { audioInFrames: 0, audioOutChunks: 0 };
-    this.keyIndex = keyCursor++ % Math.max(1, config.geminiApiKeys.length);
+    this.userKey = null; // visitor's own key, memory only
+    this.keyIndex = 0;
     this.keyFailovers = 0;
     this.startedAt = Date.now();
+    this.active = false; // counts against limits once started
     liveSessions.add(this);
 
     client.on('message', (data, isBinary) => (isBinary ? this.#onAudio(data) : this.#onControl(data)));
     client.on('close', () => this.stop());
-    this.#emit({ type: 'hello', sessionId: this.id, model: config.liveModel, voice: config.voice, hasKey: !!config.geminiApiKey });
+    this.#emit({
+      type: 'hello', sessionId: this.id, model: config.liveModel, voice: config.voice,
+      sharedKeyAvailable: config.allowSharedKey && config.geminiApiKeys.length > 0,
+    });
   }
 
+  get keyMode() { return this.userKey ? 'own' : 'shared'; }
   #emit(obj) { this.client.sendJson(obj); }
 
   #onControl(text) {
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
     switch (msg.type) {
-      case 'start': return this.connect();
+      case 'start': return this.start(msg);
       case 'stop': return this.stop();
       case 'text':
         if (!this.ready) return this.#emit({ type: 'error', message: 'Live session not connected.' });
+        noteUserInput(this.id);
         return this.#up({ clientContent: { turns: [{ role: 'user', parts: [{ text: String(msg.text).slice(0, 2000) }] }], turnComplete: true } });
       case 'audio_end':
         return this.ready && this.#up({ realtimeInput: { audioStreamEnd: true } });
@@ -90,9 +103,39 @@ export class LiveSession {
     }
   }
 
+  start({ apiKey } = {}) {
+    if (this.active) return this.connect();
+    this.userKey = null;
+    if (apiKey != null && apiKey !== '') {
+      if (!KEY_PATTERN.test(String(apiKey))) return this.#fail('BAD_KEY', 'That does not look like a Gemini API key.');
+      this.userKey = String(apiKey);
+    } else if (!config.allowSharedKey || !config.geminiApiKeys.length) {
+      return this.#fail('NEED_API_KEY', 'Add your own Gemini API key (🔑 in the header) to start a live session.');
+    }
+    const { sharedSessions, sessionsPerIp, sharedSessionMinutes } = config.limits;
+    if (countSessions((s) => s.active && s.ip === this.ip) >= sessionsPerIp) {
+      return this.#fail('TOO_MANY_SESSIONS', `Only ${sessionsPerIp} live sessions per device at a time. Close another tab.`);
+    }
+    if (!this.userKey && countSessions((s) => s.active && s.keyMode === 'shared') >= sharedSessions) {
+      return this.#fail('SHARED_KEY_BUSY', 'The shared demo key is busy. Try again in a minute, or use your own Gemini API key (🔑).');
+    }
+    this.active = true;
+    if (!this.userKey) {
+      this.keyIndex = keyCursor++ % config.geminiApiKeys.length;
+      this.maxTimer = setTimeout(() => {
+        this.#emit({ type: 'error', code: 'SESSION_TIME_LIMIT', message: `Shared-key sessions end after ${sharedSessionMinutes} min. Tap the mic to start again, or use your own key for unlimited sessions.` });
+        this.stop();
+      }, sharedSessionMinutes * 60000);
+      this.maxTimer.unref?.();
+    }
+    this.#emit({ type: 'key_mode', mode: this.keyMode });
+    this.connect();
+  }
+
+  #fail(code, message) { this.#emit({ type: 'error', code, message }); }
+
   #onAudio(buf) {
     if (!this.ready || !buf.length) return;
-    this.stats.audioInFrames++;
     this.#up({ realtimeInput: { audio: { data: buf.toString('base64'), mimeType: 'audio/pcm;rate=16000' } } });
   }
 
@@ -100,17 +143,16 @@ export class LiveSession {
     if (this.upstream?.readyState === 1) this.upstream.send(JSON.stringify(obj));
   }
 
+  #key() { return this.userKey || config.geminiApiKeys[this.keyIndex % config.geminiApiKeys.length]; }
+
   connect() {
-    if (!config.geminiApiKey) {
-      return this.#emit({ type: 'error', code: 'NO_API_KEY', message: 'GEMINI_API_KEY is not set on the server. Add it to .env and restart.' });
-    }
+    if (!this.active) return;
     if (this.upstream && this.upstream.readyState <= 1) return;
     this.closing = false;
     this.ready = false;
-    const key = config.geminiApiKeys[this.keyIndex % config.geminiApiKeys.length];
-    const url = `${config.liveUrl}?key=${encodeURIComponent(key)}`;
     const t0 = performance.now();
-    const ws = new WebSocket(url);
+    // Key goes in a header, never in the URL (URLs end up in proxy logs).
+    const ws = new WebSocket(config.liveUrl, { headers: { 'x-goog-api-key': this.#key() } });
     ws.binaryType = 'arraybuffer';
     this.upstream = ws;
     this.#emit({ type: 'status', state: 'connecting' });
@@ -126,12 +168,12 @@ export class LiveSession {
       if (this.upstream !== ws) return;
       this.ready = false;
       const unexpected = !this.closing;
-      // Quota / auth / bad-key failures before setup completes -> fail over to the next key.
+      // Quota / auth failures before setup completes -> fail over to the next predefined key.
       const keyProblem = /quota|exhaust|rate|api key|permission|unauth|billing/i.test(ev.reason || '') || [1008, 1011, 1013].includes(ev.code);
-      if (unexpected && !this.everReady && keyProblem && this.keyFailovers < config.geminiApiKeys.length - 1) {
+      if (unexpected && !this.userKey && !this.everReady && keyProblem && this.keyFailovers < config.geminiApiKeys.length - 1) {
         this.keyFailovers++;
         this.keyIndex++;
-        this.#emit({ type: 'status', state: 'resuming', detail: `Key ${this.keyFailovers} rejected (${ev.code}); failing over to next key` });
+        this.#emit({ type: 'status', state: 'resuming', detail: `Shared key rejected (${ev.code}); trying the next one` });
         setTimeout(() => this.connect(), 100);
         return;
       }
@@ -143,7 +185,8 @@ export class LiveSession {
       }
       this.#emit({ type: 'status', state: 'closed', code: ev.code, reason: ev.reason || '' });
       if (unexpected && ev.code !== 1000) {
-        this.#emit({ type: 'error', code: `WS_${ev.code}`, message: ev.reason || `Gemini connection closed (code ${ev.code}).` });
+        const hint = this.userKey && keyProblem && !this.everReady ? ' Check that your Gemini API key is valid and has Live API access.' : '';
+        this.#emit({ type: 'error', code: `WS_${ev.code}`, message: (ev.reason || `Gemini connection closed (code ${ev.code}).`) + hint });
       }
     });
     ws.addEventListener('error', () => {
@@ -156,7 +199,7 @@ export class LiveSession {
       this.ready = true;
       this.everReady = true;
       this.reconnects = 0;
-      this.#emit({ type: 'status', state: 'ready', setupMs: Math.round(performance.now() - t0) });
+      this.#emit({ type: 'status', state: 'ready', setupMs: Math.round(performance.now() - t0), keyMode: this.keyMode });
       return;
     }
     if (msg.serverContent) this.#onServerContent(msg.serverContent);
@@ -175,11 +218,17 @@ export class LiveSession {
       discardDrafts(this.id);
       this.#emit({ type: 'interrupted' });
     }
-    if (sc.inputTranscription?.text) this.#emit({ type: 'input_transcript', text: sc.inputTranscription.text });
-    if (sc.outputTranscription?.text) this.#emit({ type: 'output_transcript', text: sc.outputTranscription.text });
+    if (sc.inputTranscription?.text) {
+      noteUserInput(this.id);
+      this.#emit({ type: 'input_transcript', text: sc.inputTranscription.text });
+    }
+    if (sc.outputTranscription?.text) {
+      noteModelOutput(this.id);
+      this.#emit({ type: 'output_transcript', text: sc.outputTranscription.text });
+    }
     for (const part of sc.modelTurn?.parts || []) {
       if (part.inlineData?.data && String(part.inlineData.mimeType || '').startsWith('audio/')) {
-        this.stats.audioOutChunks++;
+        noteModelOutput(this.id);
         this.client.send(Buffer.from(part.inlineData.data, 'base64'));
       } else if (part.text && !part.thought) {
         this.#emit({ type: 'model_text', text: part.text });
@@ -216,10 +265,12 @@ export class LiveSession {
   }
 
   stop() {
-    liveSessions.delete(this);
+    this.active = false;
+    clearTimeout(this.maxTimer);
     this.closing = true;
     this.ready = false;
     if (this.upstream && this.upstream.readyState <= 1) this.upstream.close(1000, 'client stop');
     this.upstream = null;
+    if (!this.client.open) { liveSessions.delete(this); forgetSession(this.id); this.userKey = null; }
   }
 }

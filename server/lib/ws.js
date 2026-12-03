@@ -1,5 +1,6 @@
 // Minimal RFC 6455 WebSocket server — replaces the `ws` npm dependency.
 // Supports text/binary frames, fragmentation, ping/pong, close handshake, 64-bit lengths.
+// Hardening: per-connection payload cap, message-rate flood guard, heartbeat + idle timeout.
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
@@ -7,9 +8,24 @@ const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD = 16 * 1024 * 1024;
 
 export class WsConnection extends EventEmitter {
-  constructor(socket) {
+  /**
+   * @param {import('node:net').Socket} socket
+   * @param {{maxPayload?:number, maxMessagesPerSec?:number, idleTimeoutMs?:number}} [opts]
+   */
+  constructor(socket, opts = {}) {
     super();
     this.socket = socket;
+    this.maxPayload = opts.maxPayload ?? MAX_PAYLOAD;
+    this.maxRate = opts.maxMessagesPerSec ?? Infinity;
+    this.rateWindow = { start: Date.now(), count: 0 };
+    this.lastSeen = Date.now();
+    if (opts.idleTimeoutMs) {
+      this.heartbeat = setInterval(() => {
+        if (Date.now() - this.lastSeen > opts.idleTimeoutMs) return this.close(1001, 'idle timeout');
+        this.#write(0x9, Buffer.alloc(0)); // ping; browsers answer with pong automatically
+      }, Math.min(30000, opts.idleTimeoutMs / 2));
+      this.heartbeat.unref?.();
+    }
     this.buf = Buffer.alloc(0);
     this.fragments = [];
     this.fragOpcode = 0;
@@ -23,10 +39,14 @@ export class WsConnection extends EventEmitter {
   #closed(code, reason) {
     if (!this.open) return;
     this.open = false;
+    clearInterval(this.heartbeat);
     this.emit('close', code, reason);
   }
 
   #onData(chunk) {
+    this.lastSeen = Date.now();
+    // Unparsed bytes can never legitimately exceed one max frame plus one read chunk.
+    if (this.buf.length + chunk.length > 2 * this.maxPayload + 14) return this.close(1009, 'too big');
     this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
     while (this.buf.length >= 2) {
       const b0 = this.buf[0], b1 = this.buf[1];
@@ -39,10 +59,10 @@ export class WsConnection extends EventEmitter {
       else if (len === 127) {
         if (this.buf.length < 10) return;
         const big = this.buf.readBigUInt64BE(2);
-        if (big > BigInt(MAX_PAYLOAD)) return this.close(1009, 'too big');
+        if (big > BigInt(this.maxPayload)) return this.close(1009, 'too big');
         len = Number(big); off = 10;
       }
-      if (len > MAX_PAYLOAD) return this.close(1009, 'too big');
+      if (len > this.maxPayload) return this.close(1009, 'too big');
       const maskLen = masked ? 4 : 0;
       if (this.buf.length < off + maskLen + len) return;
       let payload = this.buf.subarray(off + maskLen, off + maskLen + len);
@@ -61,6 +81,9 @@ export class WsConnection extends EventEmitter {
   }
 
   #onFrame(fin, opcode, payload) {
+    const t = Date.now();
+    if (t - this.rateWindow.start >= 1000) this.rateWindow = { start: t, count: 0 };
+    if (++this.rateWindow.count > this.maxRate) return this.close(1008, 'rate limit');
     if (opcode === 0x8) { // close
       const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
       const reason = payload.subarray(2).toString('utf8');
@@ -71,6 +94,7 @@ export class WsConnection extends EventEmitter {
     if (opcode === 0xA) return; // pong
     if (opcode === 0x0) { // continuation
       this.fragments.push(payload);
+      if (this.fragments.reduce((a, b) => a + b.length, 0) > this.maxPayload) return this.close(1009, 'too big');
       if (fin) {
         const data = Buffer.concat(this.fragments);
         const op = this.fragOpcode;
@@ -118,7 +142,7 @@ export class WsConnection extends EventEmitter {
 }
 
 /** Complete the HTTP upgrade handshake. Returns a WsConnection or null. */
-export function acceptUpgrade(req, socket) {
+export function acceptUpgrade(req, socket, opts) {
   const key = req.headers['sec-websocket-key'];
   if (!key || String(req.headers.upgrade).toLowerCase() !== 'websocket') {
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
@@ -129,5 +153,5 @@ export function acceptUpgrade(req, socket) {
     'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
   );
-  return new WsConnection(socket);
+  return new WsConnection(socket, opts);
 }

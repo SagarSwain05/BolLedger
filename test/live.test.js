@@ -21,7 +21,8 @@ const waitFor = async (pred, ms = 3000) => {
 before(async () => {
   mockServer = http.createServer();
   mockServer.on('upgrade', (req, socket) => {
-    if (!/key=test-key/.test(req.url)) return socket.destroy();
+    // The key must travel in a header, never in the URL.
+    if (req.headers['x-goog-api-key'] !== 'test-key' || /key=/.test(req.url)) return socket.destroy();
     mockConn = acceptUpgrade(req, socket);
     mockConn.on('message', (d) => received.push(JSON.parse(String(d))));
   });
@@ -78,9 +79,19 @@ test('full live loop: setup, audio both ways, tools, barge-in, cancellation roll
   assert.equal(tr1.toolResponse.functionResponses[0].response.status, 'RISK_WARNING');
   assert.equal(tr1.toolResponse.functionResponses[0].response.current_due, 45000);
 
-  // 5) barge-in: interrupted forwarded
+  // 5) model voices the warning; a commit before the merchant answers is refused by the server
+  mockConn.sendJson({ serverContent: { outputTranscription: { text: 'Gupta Stores ka ₹45,000 32 din se overdue hai…' } } });
+  await new Promise((r) => setTimeout(r, 20));
+  mockConn.sendJson({ toolCall: { functionCalls: [{ id: 'fc-early', name: 'commit_khata_dispatch', args: { buyer_id: 'BUY-01', sku_id: 'SKU-OIL-15', quantity: 50, payment_mode: 'credit', override_risk: true } }] } });
+  const early = await waitFor(() => received.find((m) => m.toolResponse?.functionResponses?.[0]?.id === 'fc-early'));
+  assert.equal(early.toolResponse.functionResponses[0].response.status, 'CONFIRMATION_NOT_HEARD');
+
+  // barge-in: merchant interrupts with the correction
   mockConn.sendJson({ serverContent: { interrupted: true } });
   await waitFor(() => events.find((e) => e.type === 'interrupted'));
+  await new Promise((r) => setTimeout(r, 5));
+  mockConn.sendJson({ serverContent: { inputTranscription: { text: 'Ruko, 50 nahi sirf 20 carton, aur 20,000 ka link bhejo' } } });
+  await new Promise((r) => setTimeout(r, 20));
 
   // 6) parallel tools in one toolCall (commit corrected qty + UPI nudge)
   mockConn.sendJson({ toolCall: { functionCalls: [
@@ -127,10 +138,14 @@ test('REST + static + SSE endpoints', async () => {
   assert.equal((await fetch(base + '/../package.json')).status, 404);
   assert.equal((await fetch(base + '/healthz').then((r) => r.json())).ok, true);
   const st = await fetch(base + '/api/status').then((r) => r.json());
-  assert.equal(st.ok, true); assert.ok(st.uptimeSec >= 0); assert.equal(st.gemini.keysConfigured, 1);
-  assert.equal((await fetch(base + '/api/admin/restart', { method: 'POST' })).status, 403); // no ADMIN_TOKEN -> disabled
+  assert.equal(st.ok, true); assert.ok(st.uptimeSec >= 0); assert.equal(st.gemini.predefinedKeys, 1);
+  assert.doesNotMatch(JSON.stringify(st), /test-key/); // no key material in public status
   const cfg = await fetch(base + '/api/config').then((r) => r.json());
-  assert.equal(cfg.hasKey, true);
+  assert.equal(cfg.sharedKeyAvailable, true);
+  assert.ok(cfg.pricing.inAudio > 0);
+  // Cross-site browser writes are refused; same-origin is fine.
+  assert.equal((await fetch(base + '/api/reset', { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
+  assert.equal((await fetch(base + '/api/keys/verify', { method: 'POST', body: JSON.stringify({ apiKey: 'nope' }) })).status, 400);
   const r = await fetch(base + '/api/tools/get_stock', { method: 'POST', body: '{}' }).then((x) => x.json());
   assert.equal(r.response.items.length, 6);
   const nudge = await fetch(base + '/api/tools/send_whatsapp_upi_nudge', { method: 'POST', body: JSON.stringify({ buyer_name: 'Ramesh', amount: 5000 }) }).then((x) => x.json());

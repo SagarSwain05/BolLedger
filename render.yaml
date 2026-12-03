@@ -6,7 +6,7 @@ services:
     plan: free
     region: frankfurt  # Gemini API blocks Render's Singapore egress
     branch: main
-    buildCommand: npm install --omit=dev
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     autoDeploy: true
@@ -20,10 +20,12 @@ services:
       - key: GEMINI_VAD_SILENCE_MS
         value: "650"
       - key: KEEP_ALIVE
-        value: "true"
+        value: "false" # let the free instance idle after ~15 min; next visit wakes it
       - key: BOLLEDGER_DB
         value: /tmp/bolledger.db
       - key: GEMINI_API_KEYS
         sync: false # set in dashboard (comma-separated)
-      - key: ADMIN_TOKEN
-        generateValue: true
+      - key: MONGODB_URI
+        sync: false # MongoDB Atlas connection string (durable khata)
+      - key: ALLOW_SHARED_KEY
+        value: "true" # set "false" to require visitors to bring their own Gemini key

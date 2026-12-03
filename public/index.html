@@ -24,6 +24,7 @@
       <span class="pill" id="connPill"><i class="dot"></i><span id="connText">Offline</span></span>
       <span class="pill muted" id="modelPill">model —</span>
       <span class="pill muted" id="costPill" title="Estimated from usageMetadata">tokens —</span>
+      <button class="btn ghost" id="keyBtn" title="Use your own Gemini API key">🔑 <span id="keyMode">Key</span></button>
       <a class="btn ghost" href="/status.html" title="Server health, uptime, restart">Server status</a>
       <button class="btn ghost" id="resetBtn" title="Restore seed data">↺ Reset data</button>
     </div>
@@ -86,7 +87,7 @@
           <button class="btn s" data-scn="commit">② Commit 20 cartons (override) + ₹20k UPI link</button>
           <button class="btn s" data-scn="pay">③ Buyer pays latest UPI link</button>
           <button class="btn s" data-scn="blocked">④ Try credit for blocked Sharma Ji</button>
-          <button class="btn s" data-scn="undo">↶ Undo last dispatch</button>
+          <button class="btn s" data-scn="undo">↶ Undo last console dispatch</button>
           <button class="btn s" data-scn="brief">⑤ Daily owner brief</button>
         </div>
         <form id="manualForm" class="manual">
@@ -130,6 +131,28 @@
       </div>
     </section>
   </main>
+
+  <nav class="zone-nav" aria-label="Sections">
+    <button data-zone="zone1" class="active">🎙 Voice</button>
+    <button data-zone="zone2">🧠 Trace<i class="ping" hidden></i></button>
+    <button data-zone="zone3">📒 Khata<i class="ping" hidden></i></button>
+  </nav>
+
+  <dialog id="keyDialog" class="card key-dialog">
+    <form method="dialog" id="keyForm">
+      <h2>Gemini API key</h2>
+      <p class="foot">Use your own key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.
+        It is kept only in this browser and sent to the server for your live session. It is never stored or logged on the server.</p>
+      <p class="foot" id="sharedNote"></p>
+      <input id="keyInput" type="password" placeholder="Paste your Gemini API key" autocomplete="off" spellcheck="false" />
+      <p class="foot" id="keyMsg" aria-live="polite"></p>
+      <div class="row-btns">
+        <button class="btn" value="clear" id="keyClear" type="button">Forget my key</button>
+        <button class="btn" id="keyTest" type="button">Test</button>
+        <button class="btn primary" id="keySave" type="button">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>
   <script type="module" src="/app.js"></script>

@@ -1,5 +1,8 @@
 // Indian number formatting + GST invoice + vernacular WhatsApp/UPI templates.
 import { config } from '../lib/env.js';
+import { istDate } from '../lib/time.js';
+
+const STATES = { '21': 'Odisha', '37': 'Andhra Pradesh', '20': 'Jharkhand', '22': 'Chhattisgarh', '19': 'West Bengal', '10': 'Bihar', '09': 'Uttar Pradesh' };
 
 export const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
@@ -13,16 +16,19 @@ export function inr(n, { decimals = 0 } = {}) {
 }
 
 /** GST-inclusive price -> taxable value + CGST/SGST (intra-state) or IGST. */
-export function buildInvoice({ invoiceNo, buyer, sku, quantity, paymentMode, ts = new Date() }) {
+export function buildInvoice({ invoiceNo, buyer, sku, quantity, paymentMode, dueDate = null }) {
   const total = round2(quantity * sku.unitPrice);
   const taxable = round2(total / (1 + sku.gstRate / 100));
   const tax = round2(total - taxable);
-  const intraState = true; // seeded buyers are all in the merchant's state (Odisha, 21)
+  // Place of supply = buyer's state. Same state as seller -> CGST+SGST, otherwise IGST.
+  const buyerState = buyer.stateCode || config.merchant.stateCode;
+  const intraState = buyerState === config.merchant.stateCode;
   return {
     invoiceNo,
-    date: ts.toISOString().slice(0, 10),
-    seller: { name: config.merchant.name, gstin: config.merchant.gstin },
-    buyer: { id: buyer.id, name: buyer.name, phone: buyer.phone },
+    date: istDate(),
+    dueDate,
+    seller: { name: config.merchant.name, gstin: config.merchant.gstin, stateCode: config.merchant.stateCode },
+    buyer: { id: buyer.id, name: buyer.name, phone: buyer.phone, gstin: buyer.gstin || 'Unregistered', stateCode: buyerState },
     items: [{
       skuId: sku.skuId, description: sku.name, hsn: sku.hsn, quantity, unit: sku.unit,
       rateInclTax: sku.unitPrice, gstRate: sku.gstRate, taxableValue: taxable,
@@ -33,7 +39,8 @@ export function buildInvoice({ invoiceNo, buyer, sku, quantity, paymentMode, ts 
     igst: intraState ? 0 : tax,
     total,
     paymentMode,
-    placeOfSupply: `${config.merchant.stateCode}-Odisha`,
+    supplyType: intraState ? 'INTRA_STATE' : 'INTER_STATE',
+    placeOfSupply: `${buyerState}-${STATES[buyerState] || 'Other'}`,
   };
 }
 
