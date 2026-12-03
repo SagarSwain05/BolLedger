@@ -80,3 +80,6 @@ section.block p.sub { color: var(--muted); margin: 0 0 24px; font-size: 16px; ma
   .site-nav { padding: 10px 16px; }
   .cards3, .feats, .biz, .choice { grid-template-columns: 1fr; }
 }
+
+#micAdvice ol { margin: 6px 0; padding-left: 20px; display: grid; gap: 4px; }
+#micAdvice p { margin: 4px 0; }

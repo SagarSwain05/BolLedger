@@ -2,6 +2,7 @@
 import { AudioEngine, drawScope } from './audio.js';
 import { detectLanguage, tagEntities } from './lang.js';
 import { qrSvg } from './qr.js';
+import { micState, requestMic, micHelp, classify, onMicStateChange } from './micHelp.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -321,19 +322,79 @@ async function openSession() {
   return true;
 }
 async function startLive() {
+  if (!cfg.sharedKeyAvailable && !loadKey()) return openKeyDialog('Add a key to start a live session.');
+  // 1) Microphone first, straight from the tap (no network wait before the browser prompt).
+  if (!micOn) {
+    try {
+      await audio.startMic(onMicFrame);
+      micOn = true; applyAcousticControls(); $('.meter').classList.add('on'); setMicBlocked(false);
+    } catch (e) {
+      setOrb('idle');
+      showMicHelp(classify(e));
+      return;
+    }
+  }
+  // 2) Then connect to Gemini.
   try {
-    if (!(await openSession())) return;
-    if (!micOn) { await audio.startMic(onMicFrame); micOn = true; applyAcousticControls(); $('.meter').classList.add('on'); }
+    if (!(await openSession())) { if (micOn) { audio.stopMic(); micOn = false; } return; }
     live = true;
     $('#micBtn').setAttribute('aria-pressed', 'true');
     $('#endBtn').hidden = false;
     $('#micHint').textContent = mode === 'ptt' ? 'Push-to-talk: hold while speaking. Best on very loud floors.' : 'Hands-free: just speak. Tap the orb or "End shift" to stop.';
     if (ready) setOrb('listening');
   } catch (e) {
-    toast(e.name === 'NotAllowedError' ? 'Microphone permission denied. Allow it in the browser address bar.' : e.message, true);
+    toast(e.message || 'Could not connect. Check your internet and try again.', true);
     stopLive();
   }
 }
+
+// ---------------------------------------------------------------- microphone permission UX
+// Asked once when the page opens (with a clear reason), and explained step-by-step if it is blocked.
+let micDialogKind = null;
+function setMicBlocked(on) { $('#micBlocked').hidden = !on; }
+function showMicHelp(kind) {
+  const h = micHelp(kind);
+  micDialogKind = kind;
+  $('#micTitle').textContent = h.title;
+  $('#micBody').innerHTML = h.html;
+  $('#micPrimary').textContent = h.primary;
+  const link = $('#micLink');
+  link.hidden = !['inapp', 'unsupported'].includes(kind);
+  link.value = location.origin + '/app';
+  setMicBlocked(['denied', 'inapp', 'unsupported', 'notfound', 'busy'].includes(kind));
+  if (!$('#micDialog').open) $('#micDialog').showModal();
+}
+$('#micPrimary').addEventListener('click', async () => {
+  if (['inapp', 'unsupported'].includes(micDialogKind)) {
+    const link = $('#micLink');
+    try { await navigator.clipboard.writeText(link.value); toast('Link copied. Paste it into Chrome or Safari.'); }
+    catch { link.select(); document.execCommand?.('copy'); toast('Copy the link shown and open it in Chrome or Safari.'); }
+    return;
+  }
+  try {
+    await requestMic(); // inside the tap → the browser shows its own "Allow microphone?" prompt
+    $('#micDialog').close();
+    setMicBlocked(false);
+    try { sessionStorage.setItem('bl.micAsked', '1'); } catch {}
+    toast('Microphone ready ✓ Tap the mic to start.');
+    audio.cue('listen');
+  } catch (e) {
+    showMicHelp(classify(e)); // denied / busy / not found → show the fix for this device
+  }
+});
+$('#micLater').addEventListener('click', () => { $('#micDialog').close(); try { sessionStorage.setItem('bl.micAsked', '1'); } catch {} });
+$('#micType').addEventListener('click', () => { $('#micDialog').close(); showZone('zone1'); $('#textInput').focus(); });
+$('#micBlocked').addEventListener('click', async () => showMicHelp((await micState()) === 'granted' ? 'other' : await micState()));
+onMicStateChange((st) => { if (st === 'granted') { setMicBlocked(false); if ($('#micDialog').open && micDialogKind === 'denied') { $('#micDialog').close(); toast('Microphone allowed ✓ Tap the mic to start.'); } } else if (st === 'denied') setMicBlocked(true); });
+(async () => {
+  const st = await micState();
+  if (st === 'granted') return;
+  if (['denied', 'inapp', 'unsupported'].includes(st)) setMicBlocked(true);
+  let asked = false; try { asked = sessionStorage.getItem('bl.micAsked') === '1'; } catch {}
+  if (asked || new URLSearchParams(location.search).has('autostart')) return;
+  // Open the ask on page load (after the first paint) so the merchant is ready before the first order.
+  setTimeout(() => showMicHelp(st === 'unknown' ? 'prompt' : st), 600);
+})();
 function stopLive(reason) {
   live = false; ready = false; pttHeld = false; pending.length = 0;
   try { ws?.send(JSON.stringify({ type: 'audio_end' })); ws?.send(JSON.stringify({ type: 'stop' })); } catch {}

@@ -63,6 +63,7 @@
   </main>
 
   <script type="module">
+    import { micHelp, classify, micState } from '/micHelp.js';
     const $ = (s) => document.querySelector(s);
     const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
     const profile = store.get('bolledger.profile', {});
@@ -78,6 +79,11 @@
       ? `A shared demo key is available (sessions up to ${cfg.limits?.sharedSessionMinutes ?? 15} min, a few at a time). Add your own key for unlimited sessions.`
       : 'This deployment has no shared key, so add your own Gemini key to use live voice.';
 
+    micState().then((st) => {
+      if (['inapp', 'unsupported', 'denied'].includes(st)) { const h = micHelp(st); $('#micAdvice').innerHTML = `<b>${h.title}</b>${h.html}`; mark0('#cPerm', false); }
+      else if (st === 'granted') mark0('#cPerm', true);
+    });
+    function mark0(id, ok) { $(id).className = ok ? 'ok' : 'bad'; }
     // ---- mic & noise check (Web Audio analyser; nothing leaves the browser)
     let ctx, stream, raf;
     $('#micTest').addEventListener('click', async () => {
@@ -87,7 +93,8 @@
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       } catch (e) {
         mark('#cPerm', false);
-        $('#micAdvice').textContent = 'Microphone blocked. Click the 🔒 / mic icon in the address bar and allow it.';
+        const h = micHelp(classify(e)); // device-specific steps (Android Chrome, iPhone Safari, in-app browser…)
+        $('#micAdvice').innerHTML = `<b>${h.title}</b>${h.html}`;
         return;
       }
       mark('#cPerm', true);

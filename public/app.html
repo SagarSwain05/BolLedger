@@ -34,7 +34,7 @@
       <details class="menu" id="moreMenu">
         <summary class="pill pill-btn" aria-label="More options">⋯ More</summary>
         <div class="menu-pop" role="menu">
-          <button type="button" id="valueBtn" role="menuitem">₹ <span id="valueText">Cost &amp; time saved</span></button>
+          <button type="button" id="valueBtn" role="menuitem">💰 <span id="valueText">Cost &amp; time saved</span></button>
           <label role="menuitemcheckbox"><input type="checkbox" id="techToggle" /> Show technical details</label>
           <a href="/start" role="menuitem">⚙️ Set up my counter</a>
           <a href="/status" role="menuitem">🩺 Server status &amp; restart</a>
@@ -63,6 +63,7 @@
         <p class="orb-state" id="orbState" aria-live="polite">Tap to start your shift</p>
         <button class="btn ghost small" id="endBtn" type="button" hidden>End shift</button>
         <p class="mic-hint" id="micHint">Speak Hinglish, Odia-English or Hindi · interrupt any time</p>
+        <button class="mic-blocked" id="micBlocked" type="button" hidden>🎙 Microphone is blocked · <u>how to fix</u></button>
       </div>
 
       <div class="card meter-card" aria-label="Microphone level">
@@ -213,6 +214,17 @@
     <div class="kpis" id="valueKpis"></div>
     <p class="foot" id="valueNote"></p>
     <div class="row-btns"><button class="btn" id="valueClose" type="button">Close</button></div>
+  </dialog>
+
+  <dialog id="micDialog" class="card key-dialog mic-dialog" aria-labelledby="micTitle">
+    <h2 id="micTitle" class="mic-title"></h2>
+    <div id="micBody"></div>
+    <input id="micLink" readonly hidden />
+    <div class="row-btns">
+      <button class="btn" id="micLater" type="button">Not now</button>
+      <button class="btn" id="micType" type="button">⌨ Type instead</button>
+      <button class="btn primary" id="micPrimary" type="button"></button>
+    </div>
   </dialog>
 
   <dialog id="slipDialog" class="card key-dialog slip-dialog">

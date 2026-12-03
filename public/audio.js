@@ -11,8 +11,13 @@ export class AudioEngine {
   #fire(evt, d) { for (const fn of this.listeners[evt]) fn(d); }
 
   async initPlayback() {
-    if (this.playCtx) { if (this.playCtx.state === 'suspended') await this.playCtx.resume(); return; }
+    if (this.playCtx) { if (this.playCtx.state === 'suspended') await this.playCtx.resume().catch(() => {}); return this.playReady; }
     this.playCtx = new AudioContext({ sampleRate: 24000, latencyHint: 'interactive' });
+    this.playCtx.resume?.().catch(() => {}); // iOS starts contexts suspended
+    this.playReady = this.#setupPlayback();
+    return this.playReady;
+  }
+  async #setupPlayback() {
     await this.playCtx.audioWorklet.addModule('/audio/playback-worklet.js');
     this.player = new AudioWorkletNode(this.playCtx, 'pcm-playback', { outputChannelCount: [1] });
     this.outAnalyser = this.playCtx.createAnalyser();
@@ -27,11 +32,15 @@ export class AudioEngine {
   }
 
   async startMic(onFrame) {
-    await this.initPlayback();
+    // Ask for the microphone FIRST, while the user's tap is still "fresh" — browsers (iOS especially) may not
+    // show the permission prompt, or may refuse audio, if we await network/audio setup before asking.
+    const playback = this.initPlayback(); // creates the AudioContext synchronously inside the tap
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    await playback;
     this.micCtx = new AudioContext({ latencyHint: 'interactive' });
+    if (this.micCtx.state === 'suspended') await this.micCtx.resume().catch(() => {});
     await this.micCtx.audioWorklet.addModule('/audio/capture-worklet.js');
     const src = this.micCtx.createMediaStreamSource(this.stream);
     // High-pass at 100 Hz removes truck rumble / generator hum before it reaches the VAD.
