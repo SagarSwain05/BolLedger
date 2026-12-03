@@ -3,158 +3,121 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BolLedger Command Center</title>
+  <title>BolLedger: Voice Khata</title>
+  <meta name="description" content="BolLedger is a Gemini Live voice co-pilot for India's wholesale counters: speak Hinglish or Odia-English, and it checks credit risk and stock, then updates the khata, GST bill and UPI collection." />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/landing.css" />
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">
-      <img src="/favicon.svg" alt="" width="30" height="30" />
-      <div>
-        <h1>BolLedger</h1>
-        <p>Vernacular voice ops &amp; credit-risk co-pilot · <span id="merchantName">—</span></p>
-      </div>
-    </div>
-    <div class="top-metrics">
-      <div class="lat-badge" id="latBadge" title="End of your speech → first audio byte from Gemini">
-        <span class="bolt">⚡</span><span id="latValue">— ms</span>
-        <small id="latStats">p50 — · p90 —</small>
-      </div>
-      <span class="pill" id="connPill"><i class="dot"></i><span id="connText">Offline</span></span>
-      <span class="pill muted" id="modelPill">model —</span>
-      <span class="pill muted" id="costPill" title="Estimated from usageMetadata">tokens —</span>
-      <button class="btn ghost" id="keyBtn" title="Use your own Gemini API key">🔑 <span id="keyMode">Key</span></button>
-      <a class="btn ghost" href="/status.html" title="Server health, uptime, restart">Server status</a>
-      <button class="btn ghost" id="resetBtn" title="Restore seed data">↺ Reset data</button>
-    </div>
+<body class="site">
+  <header class="site-nav">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30" /><div><h1>BolLedger</h1><p>Voice khata for wholesale counters</p></div></a>
+    <nav>
+      <a href="#how">How it works</a>
+      <a href="#voice">Voice</a>
+      <a href="#guardrails">Guardrails</a>
+      <a href="#numbers">Measured</a>
+      <a class="btn primary" href="/start">Open the counter</a>
+    </nav>
   </header>
 
-  <main class="grid">
-    <!-- ZONE 1: Live Acoustic & Latency Console -->
-    <section class="col zone1" aria-label="Live acoustic and latency console">
-      <div class="card mic-card">
-        <canvas id="scope" aria-hidden="true"></canvas>
-        <button id="micBtn" class="orb" aria-pressed="false" aria-label="Start live voice session">
-          <span class="orb-core"><svg viewBox="0 0 24 24" width="34" height="34"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></span>
-        </button>
-        <p class="mic-hint" id="micHint">Tap to start shift · 16 kHz up / 24 kHz down</p>
-      </div>
-
-      <div class="pills" id="telemetry">
-        <span class="tpill"><b>Turn latency</b><span id="tLat">—</span></span>
-        <span class="tpill"><b>Barge-in stop</b><span id="tBarge">—</span></span>
-        <span class="tpill"><b>Language</b><span id="tLang">—</span></span>
-        <span class="tpill"><b>VAD</b><span id="tVad">idle</span></span>
-        <span class="tpill"><b>Noise filter</b><span id="tNoise">WebRTC NS + HPF 100 Hz</span></span>
-        <span class="tpill"><b>Tools</b><span id="tTools">0 calls</span></span>
-      </div>
-
-      <details class="card controls" open>
-        <summary>Acoustic controls</summary>
-        <label class="row"><input type="checkbox" id="gateToggle" /> Noise gate <input type="range" id="gateLevel" min="5" max="60" value="12" /></label>
-        <label class="row">Inject mandi noise <input type="range" id="noiseLevel" min="0" max="100" value="0" /> <span id="noiseVal">off</span></label>
-        <label class="row"><input type="checkbox" id="duckToggle" checked /> Instant local duck on barge-in</label>
-      </details>
-
-      <form id="textForm" class="text-form" autocomplete="off">
-        <input id="textInput" placeholder="Or type: Gupta Stores ko 50 peti sarso tel khata mein…" />
-        <button class="btn">Send</button>
-      </form>
-
-      <div class="card transcript-card">
-        <div class="card-head"><h2>Live transcript</h2><span class="legend"><mark class="ent ent-buyer">Buyer</mark><mark class="ent ent-sku">SKU</mark><mark class="ent ent-qty">Qty</mark><mark class="ent ent-amt">₹</mark></span></div>
-        <div id="transcript" class="transcript" aria-live="polite">
-          <p class="empty">Speak naturally in Hinglish, Odia-English or English. Interrupt the agent any time.</p>
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <span class="eyebrow">Gemini Live · Real-World Voice AI</span>
+        <h1>Bolo. <em>Khata ho gaya.</em></h1>
+        <p class="lede">BolLedger is a voice co-pilot for India's wholesale counters and godowns. Speak Hinglish, Odia-English or Hindi over the noise. It checks the buyer's credit risk and your stock, then updates the khata, the GST bill and the UPI collection while your hands stay on the sacks.</p>
+        <div class="cta">
+          <a class="btn primary lg" href="/start">Try it live →</a>
+          <a class="btn lg" href="/app">Skip to the Command Center</a>
         </div>
+        <p class="hero-note">Works in Chrome or Edge with a microphone. No install. Uses a shared demo key, or your own Gemini key.</p>
+      </div>
+      <div class="convo" aria-label="Example conversation, recorded from a real session">
+        <div class="say m">Bhai, Gupta Stores ke liye 50 carton sarso tel pack kar do, khata mein daal do.</div>
+        <div class="tool"><span>evaluate_credit_and_stock</span><span class="w">RISK_WARNING</span><span>8 ms</span></div>
+        <div class="say a">Gupta Stores ka ₹45,000 overdue hai 32 din se, limit ₹50,000 hai. Credit pe bhejun ya pehle UPI link…</div>
+        <div class="cut">✋ BARGE-IN · STOP</div>
+        <div class="say m">Ruko, 50 nahi, sirf 20 carton karo, aur ₹20,000 ka UPI link WhatsApp pe bhej do.</div>
+        <div class="tool"><span>commit_khata_dispatch</span><span class="ok">COMMITTED</span></div><div class="tool"><small>in parallel</small><span>send_whatsapp_upi_nudge</span><span class="ok">SENT</span></div>
+        <div class="say a">20 carton dispatch ho gaye. Stock 100 bacha hai, khata ₹63,400. ₹20,000 ka UPI link WhatsApp par bhej diya.</div>
+        <small>From a real gemini-3.8-live session through this app. Every number came from the ledger, not the model.</small>
       </div>
     </section>
 
-    <!-- ZONE 2: Gemini Reasoning & Tool-Call Trace -->
-    <section class="col zone2" aria-label="Gemini reasoning and tool-call trace">
-      <div class="card">
-        <div class="card-head"><h2>Draft order</h2><small>discarded on barge-in · committed only by tool</small></div>
-        <div id="drafts"><p class="empty">No pending order.</p></div>
+    <section class="block" aria-labelledby="why">
+      <h2 class="title" id="why">Real work happens on the move</h2>
+      <p class="sub">Merchants, loaders and counter staff can't stop a live transaction to type English into an ERP. So credit goes out blind, and evenings go to re-typing paper slips.</p>
+      <div class="cards3">
+        <div class="card"><span class="ico">🧺</span><h3>Hands and eyes are busy</h3><p>Inspecting sacks, loading trucks, haggling with a buyer. A phone menu mid-deal doesn't happen.</p></div>
+        <div class="card"><span class="ico">🗣</span><h3>People speak their own mix</h3><p>"Gupta ji ko 50 peti sarso tel, udhaar pe." Hindi, Odia and English trade words in one breath, in 80 dB of noise.</p></div>
+        <div class="card"><span class="ico">📉</span><h3>Credit goes out blind</h3><p>Checking whether a buyer is already overdue means calling the accountant, so fresh udhaar goes to the riskiest buyers.</p></div>
       </div>
-      <div class="card trace-card">
-        <div class="card-head"><h2>Gemini tool-call trace</h2><small id="traceCount"></small></div>
-        <ol id="trace" class="trace"></ol>
-      </div>
-      <details class="card offline">
-        <summary>Offline console: run the same tools without voice</summary>
-        <div class="scenario">
-          <button class="btn s" data-scn="eval">① Evaluate: Gupta · 50 peti sarso tel · udhaar</button>
-          <button class="btn s" data-scn="commit">② Commit 20 cartons (override) + ₹20k UPI link</button>
-          <button class="btn s" data-scn="pay">③ Buyer pays latest UPI link</button>
-          <button class="btn s" data-scn="blocked">④ Try credit for blocked Sharma Ji</button>
-          <button class="btn s" data-scn="undo">↶ Undo last console dispatch</button>
-          <button class="btn s" data-scn="brief">⑤ Daily owner brief</button>
-        </div>
-        <form id="manualForm" class="manual">
-          <input name="buyer_name" placeholder="Buyer (e.g. Mahapatra babu)" required />
-          <input name="sku_query" placeholder="Product (e.g. chawal)" required />
-          <input name="quantity" type="number" min="1" placeholder="Qty" required />
-          <input name="unit" placeholder="Unit (bora/quintal)" />
-          <select name="payment_mode"><option>credit</option><option>cash</option><option>upi</option></select>
-          <label><input type="checkbox" name="override_risk" /> override</label>
-          <button class="btn" data-act="evaluate_credit_and_stock">Evaluate</button>
-          <button class="btn primary" data-act="commit_khata_dispatch">Commit</button>
-        </form>
-      </details>
     </section>
 
-    <!-- ZONE 3: Live ERP, Khata & Inventory -->
-    <section class="col zone3" aria-label="Live ERP state">
-      <nav class="tabs" role="tablist">
-        <button role="tab" class="tab active" data-tab="khata">Khata</button>
-        <button role="tab" class="tab" data-tab="stock">Stock</button>
-        <button role="tab" class="tab" data-tab="ledger">Ledger</button>
-        <button role="tab" class="tab" data-tab="wa">WhatsApp &amp; GST</button>
-        <button role="tab" class="tab" data-tab="brief">Owner brief</button>
-      </nav>
-      <div class="card tabpanel" data-panel="khata">
-        <table class="tbl"><thead><tr><th>Buyer</th><th class="num">Limit</th><th class="num">Due</th><th class="num">Overdue</th><th>Risk</th></tr></thead><tbody id="khataBody"></tbody></table>
-        <p class="foot" id="khataFoot"></p>
+    <section class="block" id="how" aria-labelledby="howt">
+      <h2 class="title" id="howt">How it works</h2>
+      <p class="sub">One natural sentence becomes a checked, recorded business action. Gemini does the listening and reasoning; the ledger does the arithmetic.</p>
+      <div class="cards3 steps">
+        <div class="card"><h3>Speak naturally</h3><p>Audio streams to Gemini Live as you talk, with no buttons. Interrupt it any time to change your mind.</p></div>
+        <div class="card"><h3>Gemini checks the live ledger</h3><p>It calls BolLedger's tools to match "sarso tel" to the right product, check stock, and test the buyer's overdue days and credit limit.</p></div>
+        <div class="card"><h3>The books update, and it reads back</h3><p>Stock, khata, GST invoice and a WhatsApp UPI request update in one atomic step. You hear the result in your language.</p></div>
       </div>
-      <div class="card tabpanel" data-panel="stock" hidden>
-        <table class="tbl"><thead><tr><th>SKU</th><th class="num">Rate</th><th class="num">Stock</th><th>Status</th></tr></thead><tbody id="stockBody"></tbody></table>
+    </section>
+
+    <section class="block" id="voice" aria-labelledby="voicet">
+      <h2 class="title" id="voicet">Built for voice, not bolted on</h2>
+      <p class="sub">Everything about the interaction assumes the merchant is not looking at the screen.</p>
+      <div class="feats">
+        <div class="feat"><span class="ico">🔀</span><h3>Code-switched Indic speech</h3><p>Hinglish, Odia-English, Hindi. Regional units (bora, peti, katta, quintal) and product names in any script.</p></div>
+        <div class="feat"><span class="ico">✋</span><h3>True barge-in</h3><p>Talk over the agent and it stops within a fraction of a second. Your correction replaces what it was about to do.</p></div>
+        <div class="feat"><span class="ico">📢</span><h3>Made for loud floors</h3><p>Noise suppression, a high-pass filter and tuned voice detection. On very loud floors, switch to push-to-talk.</p></div>
+        <div class="feat"><span class="ico">🔔</span><h3>Sound cues</h3><p>A tick when it heard you, a chime when goods are dispatched, a low tone on credit risk. No need to look.</p></div>
+        <div class="feat"><span class="ico">🎚</span><h3>Live acoustic meter</h3><p>Mic level, noise floor, signal-to-noise and voice confidence, plus a mandi-noise injector to test it under pressure.</p></div>
+        <div class="feat"><span class="ico">🗺</span><h3>Replies in your language</h3><p>Mirror the merchant's mix automatically, or pin Hinglish, Odia-English, Hindi or English.</p></div>
       </div>
-      <div class="card tabpanel" data-panel="ledger" hidden>
-        <ul id="ledgerList" class="ledger"></ul>
+    </section>
+
+    <section class="block" id="guardrails" aria-labelledby="gt">
+      <h2 class="title" id="gt">Guardrails the model can't talk its way around</h2>
+      <p class="sub">The model never invents a number, and it can't push risky credit through on its own.</p>
+      <div class="feats">
+        <div class="feat"><h3>Pre-dispatch credit check</h3><p>WARNING above 30 days overdue or 85 % of the limit; BLOCKED above 60 days or at the limit.</p></div>
+        <div class="feat"><h3>Verified override</h3><p>Risky credit goes through only if the server saw the warning being spoken and the merchant answer after it.</p></div>
+        <div class="feat"><h3>Real invoice ageing</h3><p>Each credit sale gets a due date. Payments clear the oldest invoice first; overpayments become advance.</p></div>
+        <div class="feat"><h3>Atomic and idempotent</h3><p>Stock, khata and invoice change together or not at all. A repeated request is never posted twice.</p></div>
+        <div class="feat"><h3>GST-ready</h3><p>HSN, CGST/SGST in-state, IGST out-of-state, invoice numbers per financial year (IST).</p></div>
+        <div class="feat"><h3>Undo by voice</h3><p>"Galti ho gayi, last entry cancel karo" posts a reversing entry. History is never edited.</p></div>
       </div>
-      <div class="card tabpanel" data-panel="wa" hidden>
-        <div id="waPanel"></div>
-        <div id="gstPanel"></div>
+    </section>
+
+    <section class="block" id="numbers" aria-labelledby="nt">
+      <h2 class="title" id="nt">Measured, not promised</h2>
+      <p class="sub">From real runs: synthesized Hindi and Hinglish speech streamed as live audio, with mandi noise mixed in at 10 dB signal-to-noise.</p>
+      <div class="metrics">
+        <div class="metric"><b>0.3 s</b><span>from the merchant talking over the agent to the agent stopping (barge-in)</span></div>
+        <div class="metric"><b>1.1–2.1 s</b><span>end of speech to the first spoken reply, including a ledger tool call and the 650 ms pause detection</span></div>
+        <div class="metric"><b>≈ ₹0.34</b><span>Gemini cost per voice action (dispatch or UPI link), from reported token usage</span></div>
+        <div class="metric"><b>10 dB SNR</b><span>Hindi order transcribed word-for-word with horns and crowd noise mixed in</span></div>
       </div>
-      <div class="card tabpanel" data-panel="brief" hidden>
-        <div id="briefPanel"><p class="empty">Ask "Aaj ka total hisaab aur low-stock alert batao", or run ⑤ in the offline console.</p></div>
+      <p class="disclaimer">Measured with gemini-3.8-live, including a full run of the browser app with the speech fed in as its microphone. Ledger tools themselves run in 2–25 ms. Your network and microphone will vary; the app measures latency and cost on every turn.</p>
+    </section>
+
+    <section class="block" aria-labelledby="bt">
+      <h2 class="title" id="bt">Why it pays for itself</h2>
+      <div class="biz">
+        <div class="card"><h3>₹499 / counter / month</h3><p>SaaS seat. Gemini audio costs roughly ₹0.30–0.40 per voice transaction; the app shows your live cost per action.</p></div>
+        <div class="card"><h3>Minutes back on every deal</h3><p>A credit check that took a phone call to the accountant becomes one sentence. No nightly re-typing: the ledger is written as you talk.</p></div>
+        <div class="card"><h3>Credit data for lenders</h3><p>A verified, voice-logged ledger with invoice ageing is underwriting data for working-capital loans to credit-invisible MSMEs.</p></div>
       </div>
     </section>
   </main>
 
-  <nav class="zone-nav" aria-label="Sections">
-    <button data-zone="zone1" class="active">🎙 Voice</button>
-    <button data-zone="zone2">🧠 Trace<i class="ping" hidden></i></button>
-    <button data-zone="zone3">📒 Khata<i class="ping" hidden></i></button>
-  </nav>
-
-  <dialog id="keyDialog" class="card key-dialog">
-    <form method="dialog" id="keyForm">
-      <h2>Gemini API key</h2>
-      <p class="foot">Use your own key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.
-        It is kept only in this browser and sent to the server for your live session. It is never stored or logged on the server.</p>
-      <p class="foot" id="sharedNote"></p>
-      <input id="keyInput" type="password" placeholder="Paste your Gemini API key" autocomplete="off" spellcheck="false" />
-      <p class="foot" id="keyMsg" aria-live="polite"></p>
-      <div class="row-btns">
-        <button class="btn" value="clear" id="keyClear" type="button">Forget my key</button>
-        <button class="btn" id="keyTest" type="button">Test</button>
-        <button class="btn primary" id="keySave" type="button">Save</button>
-      </div>
-    </form>
-  </dialog>
-
-  <div id="toast" class="toast" role="status" hidden></div>
-  <script type="module" src="/app.js"></script>
+  <footer class="site-footer">
+    <div class="wrap">
+      <span>BolLedger · Gemini Live API · Open Innovation track</span>
+      <span><a href="/start">Get started</a> · <a href="/app">Command Center</a> · <a href="/status">Server status</a> · <a href="https://github.com/SagarSwain05/BolLedger" rel="noopener">GitHub</a></span>
+    </div>
+  </footer>
 </body>
 </html>

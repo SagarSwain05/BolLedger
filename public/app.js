@@ -25,10 +25,17 @@ function setConn(state, text) {
   $('#connText').textContent = text;
 }
 
+// ---------------------------------------------------------------- profile (set on /start; optional)
+const PROFILE_STORE = 'bolledger.profile';
+const loadProfile = () => { try { return JSON.parse(localStorage.getItem(PROFILE_STORE) || '{}'); } catch { return {}; } };
+const saveProfile = (p) => { try { localStorage.setItem(PROFILE_STORE, JSON.stringify({ ...loadProfile(), ...p })); } catch {} };
+const profile = loadProfile();
+
 // ---------------------------------------------------------------- config
 const cfg = await fetch('/api/config').then((r) => r.json());
 $('#merchantName').textContent = cfg.merchant.name;
-$('#modelPill').textContent = cfg.model;
+$('#profileName').textContent = profile.name ? `${profile.name}${profile.counter ? ' · ' + profile.counter : ''}` : 'Demo counter';
+
 // ---------------------------------------------------------------- bring-your-own Gemini key (browser-only storage)
 const KEY_STORE = 'bolledger.geminiKey';
 const loadKey = () => { try { return localStorage.getItem(KEY_STORE) || ''; } catch { return ''; } };
@@ -36,14 +43,14 @@ const saveKey = (k) => { try { k ? localStorage.setItem(KEY_STORE, k) : localSto
 function renderKeyMode() {
   const own = !!loadKey();
   $('#keyMode').textContent = own ? 'Your key' : cfg.sharedKeyAvailable ? 'Demo key' : 'Add key';
-  $('#keyBtn').classList.toggle('primary', !own && !cfg.sharedKeyAvailable);
+  $('#keyBtn').classList.toggle('attention', !own && !cfg.sharedKeyAvailable);
 }
 function openKeyDialog(msg) {
   $('#keyInput').value = loadKey();
   $('#keyMsg').textContent = msg || '';
   $('#sharedNote').textContent = cfg.sharedKeyAvailable
-    ? `Without your own key, a shared demo key is used (sessions limited to ${cfg.limits.sharedSessionMinutes} min, few at a time).`
-    : 'This deployment has no shared key — a personal key is required for live voice.';
+    ? `Without your own key, a shared demo key is used (sessions limited to ${cfg.limits.sharedSessionMinutes} min, a few at a time).`
+    : 'This deployment has no shared key, so a personal key is required for live voice.';
   $('#keyDialog').showModal();
 }
 async function testKey(k) {
@@ -69,42 +76,120 @@ $('#keyClear').addEventListener('click', () => { saveKey(''); $('#keyInput').val
 renderKeyMode();
 if (!cfg.sharedKeyAvailable && !loadKey()) $('#micHint').textContent = 'Add your Gemini API key (🔑) for live voice. The offline console works without one.';
 
-// ---------------------------------------------------------------- local VAD + latency stopwatch
-// t0 = end of the merchant's speech (last voiced 20 ms frame); t1 = first model audio chunk.
-const vad = { floor: 0.006, speaking: false, voicedRun: 0, silentRun: 0, lastVoiceAt: 0, onsetAt: 0 };
+// ---------------------------------------------------------------- voice state machine
+// idle → connecting → listening ⇄ user (speaking) → thinking → agent (speaking) → listening …  (+ barge flash)
+let mode = profile.mode === 'ptt' ? 'ptt' : 'auto';
+let lang = profile.lang || 'auto';
+let ready = false, micOn = false, pttHeld = false, bargeCount = 0;
+const pending = []; // audio frames / control messages captured before Gemini is ready (≈3 s max)
+const ORB_LABEL = {
+  idle: () => (mode === 'ptt' ? 'Hold the mic (or Space) to talk' : 'Tap to start your shift'),
+  connecting: () => 'Connecting to Gemini…',
+  listening: () => (mode === 'ptt' ? 'Ready: hold to talk' : 'Listening. Bolo…'),
+  user: () => 'Hearing you…',
+  pttHold: () => 'Talking… release to send',
+  thinking: () => 'Thinking…',
+  tool: () => 'Checking khata & stock…',
+  agent: () => 'Speaking. Interrupt any time',
+  barge: () => 'Stopped. Go ahead',
+};
+let orbState = 'idle';
+function setOrb(state) {
+  orbState = state;
+  $('#micBtn').dataset.state = state;
+  $('#orbState').textContent = ORB_LABEL[state]();
+}
+const idleState = () => (ready || live ? 'listening' : 'idle');
+
+// ---------------------------------------------------------------- local VAD, meter, latency stopwatch
+// t0 = end of the merchant's speech (last voiced 20 ms frame, or PTT release); t1 = first model audio chunk.
+const vad = { floor: 0.006, speaking: false, voicedRun: 0, silentRun: 0, lastVoiceAt: 0, speechDb: null };
 let awaitingReply = false, speechEndAt = 0, turnAudioStarted = false;
-let bargeOnsetAt = 0, duckTimer = null;
+let bargeOnsetAt = 0, duckTimer = null, lastRms = 0;
+
+function sendRaw(data) {
+  if (!ws || ws.readyState !== 1) return;
+  if (!ready) { pending.push(data); if (pending.length > 160) pending.shift(); return; }
+  while (pending.length) ws.send(pending.shift());
+  ws.send(data);
+}
+const sendCtl = (obj) => sendRaw(JSON.stringify(obj));
 
 function onMicFrame({ pcm, rms }) {
-  if (ws?.readyState === 1 && live) ws.send(pcm);
+  lastRms = rms;
+  if (live && (mode === 'auto' || pttHeld)) sendRaw(pcm);
   const now = performance.now();
   if (!vad.speaking) vad.floor = vad.floor * 0.97 + Math.min(rms, 0.05) * 0.03;
   const thr = Math.max(0.012, vad.floor * 2.8);
-  document.querySelector('.orb').style.setProperty('--lvl', Math.min(1, rms * 8).toFixed(3));
-  if (rms > thr) {
+  const voiced = rms > thr;
+  if (voiced) {
     vad.voicedRun++; vad.silentRun = 0; vad.lastVoiceAt = now;
     if (!vad.speaking && vad.voicedRun >= 3) {
-      vad.speaking = true; vad.onsetAt = now - 60;
-      awaitingReply = false;
-      $('#tVad').textContent = 'merchant speaking';
-      if (audio.isPlaying) localBargeIn(now);
+      vad.speaking = true;
+      if (mode === 'auto' && live) {
+        awaitingReply = false;
+        if (audio.isPlaying) localBargeIn(now); else setOrb('user');
+      }
     }
   } else {
     vad.voicedRun = 0; vad.silentRun++;
     if (vad.speaking && vad.silentRun >= 12) { // 240 ms of silence = local end-of-speech
       vad.speaking = false;
-      speechEndAt = vad.lastVoiceAt; awaitingReply = true; turnAudioStarted = false;
-      $('#tVad').textContent = 'waiting for Gemini…';
+      if (mode === 'auto' && live) {
+        speechEndAt = vad.lastVoiceAt; awaitingReply = true; turnAudioStarted = false;
+        setOrb('thinking'); audio.cue('heard'); // instant feedback: the gap never feels dead
+      }
     }
+  }
+  meter(rms, voiced);
+}
+
+let meterAt = 0;
+function meter(rms, voiced) {
+  const db = 20 * Math.log10(Math.max(rms, 1e-5));
+  // Echo cancellation can drive the floor to digital silence; a real mic never goes below ~-70 dBFS.
+  const floorDb = Math.max(-70, 20 * Math.log10(Math.max(vad.floor, 1e-5)));
+  if (vad.speaking && voiced) vad.speechDb = vad.speechDb == null ? db : vad.speechDb * 0.9 + db * 0.1;
+  const now = performance.now();
+  if (now - meterAt < 90) return;
+  meterAt = now;
+  const pct = (x) => Math.max(0, Math.min(100, ((x + 70) / 70) * 100)); // -70..0 dBFS
+  $('#meterFill').style.width = `${pct(db)}%`;
+  $('#meterFill').classList.toggle('hot', vad.speaking);
+  $('#floorMark').style.left = `${pct(floorDb)}%`;
+  $('#dbVal').textContent = `${Math.round(db)} dB`;
+  if (vad.speechDb != null && vad.speaking && voiced) { // SNR / confidence describe the merchant's speech, so only update while they talk
+    const snr = Math.max(0, vad.speechDb - floorDb);
+    const conf = Math.round(100 / (1 + Math.exp(-(snr - 8) / 3))); // heuristic: ~50% at 8 dB SNR
+    $('#snrVal').textContent = `${Math.round(snr)} dB`;
+    $('#confVal').textContent = `${conf}%`;
+    $('#confVal').className = conf >= 70 ? 'good' : conf >= 40 ? 'fair' : 'poor';
   }
 }
 
+// Orb pulses with whoever is talking: the merchant's mic level, or the agent's output level.
+(function pulse() {
+  const lvl = orbState === 'agent' ? audio.outLevel() * 7 : lastRms * 9;
+  $('#micBtn').style.setProperty('--lvl', Math.min(1, lvl).toFixed(3));
+  requestAnimationFrame(pulse);
+})();
+
 function localBargeIn(now) {
   bargeOnsetAt = now;
+  setOrb('barge');
   if (!$('#duckToggle').checked) return;
   audio.duck(0.12); // instant perceived stop; Gemini's `interrupted` then flushes the buffer
   clearTimeout(duckTimer);
   duckTimer = setTimeout(() => audio.duck(1), 1200); // false alarm (noise) -> restore volume
+}
+function flashBarge() {
+  bargeCount++;
+  $('#bargeCount').textContent = bargeCount;
+  const b = $('#bargeBadge');
+  b.hidden = false; b.classList.remove('flash'); void b.offsetWidth; b.classList.add('flash');
+  clearTimeout(flashBarge.t); flashBarge.t = setTimeout(() => (b.hidden = true), 1400);
+  setOrb('barge');
+  setTimeout(() => orbState === 'barge' && setOrb(mode === 'ptt' && pttHeld ? 'pttHold' : 'user'), 700);
 }
 
 function recordLatency(ms) {
@@ -112,24 +197,22 @@ function recordLatency(ms) {
   $('#latValue').textContent = `${ms} ms`;
   $('#tLat').textContent = `${ms} ms`;
   const b = $('#latBadge');
-  b.classList.toggle('slow', ms > 1500);
+  b.classList.toggle('slow', ms > 2500);
   b.classList.remove('glow'); void b.offsetWidth; b.classList.add('glow');
   ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'latency', ms }));
 }
 
-audio.on('playStart', () => { $('.orb').classList.add('agent'); $('#tVad').textContent = 'agent speaking'; });
-audio.on('playEnd', () => { $('.orb').classList.remove('agent'); if (live) $('#tVad').textContent = 'listening'; });
+audio.on('playStart', () => setOrb('agent'));
+audio.on('playEnd', () => { if (orbState === 'agent') setOrb(idleState()); });
 audio.on('cleared', (t) => {
-  if (bargeOnsetAt) {
-    $('#tBarge').textContent = `${Math.round(t - bargeOnsetAt)} ms`;
-    bargeOnsetAt = 0;
-  }
+  if (bargeOnsetAt) { $('#tBarge').textContent = `${Math.round(t - bargeOnsetAt)} ms`; bargeOnsetAt = 0; }
   clearTimeout(duckTimer);
   setTimeout(() => audio.duck(1), 50);
 });
 
 // ---------------------------------------------------------------- transcript
 let userBubble = null, agentBubble = null;
+const clean = (t) => t.replace(/<[^>]*>?/g, '').replace(/\s{2,}/g, ' ');
 function bubble(kind, text = '') {
   const tr = $('#transcript');
   tr.querySelector('.empty')?.remove();
@@ -137,7 +220,7 @@ function bubble(kind, text = '') {
   el.className = `bubble ${kind}`;
   el.innerHTML = `<span class="who">${kind === 'user' ? 'Merchant' : kind === 'agent' ? 'BolLedger' : ''}</span><span class="txt"></span>`;
   el.dataset.raw = text;
-  el.querySelector('.txt').innerHTML = tagEntities(text, erp);
+  el.querySelector('.txt').innerHTML = tagEntities(clean(text), erp);
   tr.append(el);
   while (tr.children.length > 80) tr.firstChild.remove();
   tr.scrollTop = tr.scrollHeight;
@@ -145,16 +228,15 @@ function bubble(kind, text = '') {
 }
 function appendTo(el, text) {
   el.dataset.raw += text;
-  el.querySelector('.txt').innerHTML = tagEntities(el.dataset.raw, erp);
+  el.querySelector('.txt').innerHTML = tagEntities(clean(el.dataset.raw), erp);
   $('#transcript').scrollTop = $('#transcript').scrollHeight;
 }
 function sys(text) { bubble('sys', text); }
-
 function onInputTranscript(text) {
   if (!userBubble) { agentBubble = null; userBubble = bubble('user'); }
   appendTo(userBubble, text);
-  const lang = detectLanguage(userBubble.dataset.raw);
-  if (lang) $('#tLang').textContent = lang;
+  const l = detectLanguage(userBubble.dataset.raw);
+  if (l) $('#tLang').textContent = l;
 }
 function onOutputTranscript(text) {
   if (!agentBubble) { userBubble = null; agentBubble = bubble('agent'); }
@@ -167,8 +249,8 @@ function connectWs() {
     const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`);
     sock.binaryType = 'arraybuffer';
     sock.onopen = () => resolve(sock);
-    sock.onerror = () => reject(new Error('Could not open /live socket'));
-    sock.onclose = () => { if (ws === sock) { ws = null; if (live) stopLive('Connection closed'); } };
+    sock.onerror = () => reject(new Error('Could not open the live connection'));
+    sock.onclose = () => { if (ws === sock) { ws = null; ready = false; if (live) stopLive('Connection closed'); else setOrb('idle'); } };
     sock.onmessage = (ev) => (typeof ev.data === 'string' ? onEvent(JSON.parse(ev.data)) : onModelAudio(ev.data));
   });
 }
@@ -181,18 +263,25 @@ function onModelAudio(buf) {
   audio.play(buf);
 }
 
+const WARN_STATUSES = new Set(['RISK_WARNING', 'CREDIT_BLOCKED', 'INSUFFICIENT_STOCK', 'REQUIRES_CONFIRMATION']);
 function onEvent(m) {
   switch (m.type) {
     case 'hello': sessionId = m.sessionId; break;
     case 'status':
-      if (m.state === 'ready') { setConn('ready', `Live · ${m.keyMode === 'own' ? 'your key' : 'demo key'} · ${m.setupMs} ms`); $('#tVad').textContent = 'listening'; sys('Gemini Live connected. Bolo!'); }
-      else if (m.state === 'connecting') setConn('connecting', 'Connecting…');
+      if (m.state === 'ready') {
+        ready = true;
+        if (pending.length) sendRaw(pending.shift());
+        setConn('ready', `Live · ${m.keyMode === 'own' ? 'your key' : 'demo key'} · ${m.mode === 'ptt' ? 'push-to-talk' : 'hands-free'}`);
+        if (!pttHeld) setOrb('listening');
+        audio.cue('listen');
+        sys(m.mode === 'ptt' ? 'Connected. Hold the mic (or Space) and speak.' : 'Connected. Bolo! Speak naturally and interrupt any time.');
+      } else if (m.state === 'connecting') { setConn('connecting', 'Connecting…'); setOrb('connecting'); }
       else if (m.state === 'resuming') { setConn('resuming', 'Resuming…'); sys(m.detail); }
-      else if (m.state === 'go_away') sys(`Gemini will rotate connection in ${m.timeLeft}; session resumption armed.`);
-      else if (m.state === 'closed') setConn('', 'Closed');
+      else if (m.state === 'go_away') sys('Gemini is rotating the connection; the session will resume automatically.');
+      else if (m.state === 'closed') { ready = false; setConn('', 'Closed'); }
       break;
     case 'error':
-      setConn('error', 'Error'); toast(m.message, true); sys(`⚠ ${m.message}`);
+      setConn('error', 'Error'); toast(m.message, true); sys(`⚠ ${m.message}`); audio.cue('error');
       if (['NEED_API_KEY', 'BAD_KEY', 'SHARED_KEY_BUSY'].includes(m.code)) { stopLive(); openKeyDialog(m.message); }
       if (['SESSION_TIME_LIMIT', 'TOO_MANY_SESSIONS', 'SERVER_RESTART'].includes(m.code)) stopLive(m.code === 'SERVER_RESTART' ? 'Server restarting' : 'Session ended');
       break;
@@ -202,82 +291,178 @@ function onEvent(m) {
       audio.clear();
       if (agentBubble) agentBubble.classList.add('interrupted');
       agentBubble = null;
-      $('#tVad').textContent = 'barge-in → listening';
+      flashBarge();
       break;
-    case 'turn_complete': agentBubble = null; userBubble = null; break;
-    case 'tool_call': traceStart(m.id, m.name, m.args); break;
+    case 'turn_complete': agentBubble = null; userBubble = null; if (!audio.isPlaying && orbState !== 'user') setOrb(idleState()); break;
+    case 'tool_call': traceStart(m.id, m.name, m.args); if (orbState === 'thinking' || orbState === 'user') setOrb('tool'); break;
+    case 'tool_result':
+      if (m.event.status === 'COMMITTED' || m.event.status === 'RECORDED') audio.cue('commit');
+      else if (WARN_STATUSES.has(m.event.status)) audio.cue('warn');
+      break;
     case 'tool_cancelled': traceCancelled(m.id, m.rolledBack); break;
     case 'usage': renderUsage(m.usage); break;
     default:
   }
 }
 
+/** Open the Gemini session (no mic). Returns false if a key is needed. */
+async function openSession() {
+  if (!cfg.sharedKeyAvailable && !loadKey()) { openKeyDialog('Add a key to start a live session.'); return false; }
+  if (ws && ws.readyState === 1) return true;
+  ready = false; pending.length = 0;
+  setOrb('connecting');
+  await audio.initPlayback();
+  ws = await connectWs();
+  ws.send(JSON.stringify({ type: 'start', apiKey: loadKey() || undefined, mode, lang }));
+  return true;
+}
 async function startLive() {
   try {
-    if (!cfg.sharedKeyAvailable && !loadKey()) return openKeyDialog('Add a key to start a live session.');
-    ws = await connectWs();
-    await audio.startMic(onMicFrame);
-    applyAcousticControls();
-    ws.send(JSON.stringify({ type: 'start', apiKey: loadKey() || undefined }));
+    if (!(await openSession())) return;
+    if (!micOn) { await audio.startMic(onMicFrame); micOn = true; applyAcousticControls(); $('.meter').classList.add('on'); }
     live = true;
     $('#micBtn').setAttribute('aria-pressed', 'true');
-    $('#micHint').textContent = 'Live · speak naturally, interrupt any time · tap to end';
+    $('#endBtn').hidden = false;
+    $('#micHint').textContent = mode === 'ptt' ? 'Push-to-talk: hold while speaking. Best on very loud floors.' : 'Hands-free: just speak. Tap the orb or "End shift" to stop.';
+    if (ready) setOrb('listening');
   } catch (e) {
-    toast(e.name === 'NotAllowedError' ? 'Microphone permission denied.' : e.message, true);
+    toast(e.name === 'NotAllowedError' ? 'Microphone permission denied. Allow it in the browser address bar.' : e.message, true);
     stopLive();
   }
 }
 function stopLive(reason) {
-  live = false;
+  live = false; ready = false; pttHeld = false; pending.length = 0;
   try { ws?.send(JSON.stringify({ type: 'audio_end' })); ws?.send(JSON.stringify({ type: 'stop' })); } catch {}
   ws?.close(); ws = null;
-  audio.stopMic(); audio.clear();
+  if (micOn) { audio.stopMic(); micOn = false; $('.meter').classList.remove('on'); }
+  audio.clear();
   $('#micBtn').setAttribute('aria-pressed', 'false');
-  $('#micHint').textContent = 'Tap to start shift · 16 kHz up / 24 kHz down';
-  $('#tVad').textContent = 'idle';
+  $('#endBtn').hidden = true;
+  $('#micHint').textContent = 'Speak Hinglish, Odia-English or Hindi · interrupt any time';
+  setOrb('idle');
   setConn('', reason || 'Offline');
 }
-$('#micBtn').addEventListener('click', () => (live ? stopLive() : startLive()));
+const restartLive = () => { const was = live; stopLive(); if (was) setTimeout(startLive, 250); };
 
-$('#textForm').addEventListener('submit', async (e) => {
+// Hands-free: tap toggles the shift. Push-to-talk: hold the orb or Space.
+const orb = $('#micBtn');
+orb.addEventListener('click', () => { if (mode === 'auto') (live ? stopLive() : startLive()); });
+orb.addEventListener('pointerdown', (e) => { if (mode === 'ptt') { e.preventDefault(); orb.setPointerCapture?.(e.pointerId); pttDown(); } });
+for (const ev of ['pointerup', 'pointercancel']) orb.addEventListener(ev, () => mode === 'ptt' && pttUp());
+const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+document.addEventListener('keydown', (e) => { if (mode === 'ptt' && e.code === 'Space' && !e.repeat && !typing(e)) { e.preventDefault(); pttDown(); } });
+document.addEventListener('keyup', (e) => { if (mode === 'ptt' && e.code === 'Space' && !typing(e)) { e.preventDefault(); pttUp(); } });
+async function pttDown() {
+  if (pttHeld) return;
+  pttHeld = true;
+  if (!live) await startLive();
+  if (!pttHeld) return; // released while connecting
+  if (audio.isPlaying) { bargeOnsetAt = performance.now(); audio.clear(); flashBarge(); }
+  sendCtl({ type: 'activity_start' });
+  setOrb('pttHold');
+}
+function pttUp() {
+  if (!pttHeld) return;
+  pttHeld = false;
+  sendCtl({ type: 'activity_end' });
+  speechEndAt = performance.now(); awaitingReply = true; turnAudioStarted = false;
+  setOrb('thinking'); audio.cue('heard');
+}
+$('#endBtn').addEventListener('click', () => stopLive('Shift ended'));
+// Kiosk / testing: /app?autostart starts the shift on load (e.g. a mounted counter tablet).
+if (new URLSearchParams(location.search).has('autostart')) startLive();
+
+// Mode + reply language (persisted; a live session reconnects with the new setup)
+function renderMode() {
+  document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
+  if (!live) setOrb('idle');
+}
+document.querySelectorAll('.mode-switch [data-mode]').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.mode === mode) return;
+  mode = b.dataset.mode; saveProfile({ mode }); renderMode();
+  if (live || ws) restartLive();
+  toast(mode === 'ptt' ? 'Push-to-talk: hold the orb or Space while speaking.' : 'Hands-free: just speak.');
+}));
+$('#langSelect').value = lang;
+$('#langSelect').addEventListener('change', (e) => { lang = e.target.value; saveProfile({ lang }); if (live || ws) restartLive(); });
+renderMode();
+
+// Typed turns and "Try saying" pills go to the same live session (the agent answers out loud).
+function waitReady(ms = 10000) {
+  return new Promise((res, rej) => {
+    const t0 = performance.now();
+    (function poll() { if (ready) return res(); if (!ws || performance.now() - t0 > ms) return rej(new Error('Gemini did not connect.')); setTimeout(poll, 50); })();
+  });
+}
+async function sendTurn(text) {
+  try {
+    if (!(await openSession())) return;
+    await waitReady();
+  } catch (e) { toast(e.message, true); return; }
+  agentBubble = null; userBubble = bubble('user', text); userBubble = null;
+  $('#tLang').textContent = detectLanguage(text) || '—';
+  if (audio.isPlaying) { audio.clear(); flashBarge(); }
+  speechEndAt = performance.now(); awaitingReply = true; turnAudioStarted = false;
+  setOrb('thinking');
+  ws.send(JSON.stringify({ type: 'text', text }));
+}
+$('#textForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const text = $('#textInput').value.trim();
   if (!text) return;
-  if (!ws || ws.readyState !== 1) {
-    if (!cfg.sharedKeyAvailable && !loadKey()) return openKeyDialog('Typed turns go to Gemini too — add a key, or use the offline console.');
-    ws = await connectWs();
-    await audio.initPlayback();
-    ws.send(JSON.stringify({ type: 'start', apiKey: loadKey() || undefined }));
-    await new Promise((r) => setTimeout(r, 900));
-  }
-  agentBubble = null; userBubble = bubble('user', text); userBubble = null;
-  $('#tLang').textContent = detectLanguage(text) || '—';
-  speechEndAt = performance.now(); awaitingReply = true; turnAudioStarted = false;
-  ws.send(JSON.stringify({ type: 'text', text }));
   $('#textInput').value = '';
+  sendTurn(text);
 });
+document.querySelectorAll('.try[data-say]').forEach((b) => b.addEventListener('click', () => sendTurn(b.dataset.say)));
 
 function applyAcousticControls() {
   audio.setGate($('#gateToggle').checked, Number($('#gateLevel').value) / 1000);
   const n = Number($('#noiseLevel').value) / 100;
   audio.setNoise(n);
   $('#noiseVal').textContent = n ? `${Math.round(n * 100)}%` : 'off';
-  $('#tNoise').textContent = `WebRTC NS + HPF${$('#gateToggle').checked ? ' + gate' : ''}${n ? ` · noise ${Math.round(n * 100)}%` : ''}`;
 }
 for (const id of ['#gateToggle', '#gateLevel', '#noiseLevel']) $(id).addEventListener('input', applyAcousticControls);
+$('#cuesToggle').checked = profile.cues !== false;
+audio.cuesMuted = !$('#cuesToggle').checked;
+$('#cuesToggle').addEventListener('change', (e) => { audio.cuesMuted = !e.target.checked; saveProfile({ cues: e.target.checked }); });
 
-drawScope($('#scope'), () => [audio.micAnalyser, audio.outAnalyser], ['#0f766e', '#2563eb']);
+drawScope($('#scope'), () => [audio.micAnalyser, audio.outAnalyser], ['#10b981', '#6366f1']);
 
-// ---------------------------------------------------------------- usage / cost
-// Estimate only: per-1M-token prices + FX come from server config (PRICE_* / USD_INR env vars).
+// ---------------------------------------------------------------- cost & time saved
+// AI cost from Gemini usageMetadata (prices from server config) vs. the manual baseline (config).
 const PRICE = { ...cfg.pricing, fx: cfg.pricing.usdInr };
+let aiInr = 0, tokens = 0;
 function renderUsage(u) {
   const pick = (details, mod) => (details || []).filter((d) => d.modality === mod).reduce((a, d) => a + (d.tokenCount || 0), 0);
   const inA = pick(u.promptTokensDetails, 'AUDIO'), outA = pick(u.responseTokensDetails, 'AUDIO');
   const inT = (u.promptTokenCount || 0) - inA, outT = (u.responseTokenCount || 0) - outA;
-  const usd = (inA * PRICE.inAudio + outA * PRICE.outAudio + inT * PRICE.inText + outT * PRICE.outText) / 1e6;
-  $('#costPill').textContent = `${(u.totalTokenCount || 0).toLocaleString()} tok · ≈₹${(usd * PRICE.fx).toFixed(2)}`;
+  aiInr = ((inA * PRICE.inAudio + outA * PRICE.outAudio + inT * PRICE.inText + outT * PRICE.outText) / 1e6) * PRICE.fx;
+  tokens = u.totalTokenCount || 0;
+  renderValue();
 }
+function voiceActions() {
+  return (erp?.transactions || []).filter((t) => ['DISPATCH', 'PAYMENT'].includes(t.kind) && String(t.session_id || '').startsWith('SES')).length
+    + (erp?.nudges || []).filter((n) => n.tool_call_id && !/^(console|upi)-/.test(n.tool_call_id)).length;
+}
+function renderValue() {
+  const n = voiceActions(), e = cfg.economics;
+  const saved = n * e.manualMinutesPerTxn;
+  $('#valueText').textContent = n ? `₹${aiInr.toFixed(2)} AI · ${saved} min saved` : `₹${aiInr.toFixed(2)} AI cost`;
+  if (!$('#valueDialog').open) return;
+  const perTxn = n ? aiInr / n : 0;
+  const monthlyAi = perTxn * 40 * 30;
+  const margin = monthlyAi ? Math.max(0, (e.seatPricePerMonth - monthlyAi) / e.seatPricePerMonth) : null;
+  $('#valueKpis').innerHTML = `
+    <div class="kpi"><span>AI cost this session</span><b>₹${aiInr.toFixed(2)}</b><small>${tokens.toLocaleString()} tokens</small></div>
+    <div class="kpi"><span>Voice actions</span><b>${n}</b><small>dispatches, payments, UPI nudges</small></div>
+    <div class="kpi"><span>Cost per action</span><b>${n ? '₹' + perTxn.toFixed(2) : '—'}</b><small>vs ₹${e.manualCostPerTxn} manual</small></div>
+    <div class="kpi"><span>Time saved</span><b>${saved} min</b><small>${e.manualMinutesPerTxn} min manual lookup per action</small></div>
+    <div class="kpi"><span>Est. AI cost / seat / month</span><b>${n ? '₹' + Math.round(monthlyAi) : '—'}</b><small>at 40 actions/day</small></div>
+    <div class="kpi"><span>Gross margin at ₹${e.seatPricePerMonth}</span><b>${margin == null ? '—' : Math.round(margin * 100) + '%'}</b><small>SaaS seat price</small></div>`;
+  $('#valueNote').textContent = 'AI cost uses the token counts Gemini reports and the per-token prices set on the server (PRICE_*). Manual baselines (minutes and ₹ per lookup) are configurable assumptions, not measurements.';
+}
+$('#valueBtn').addEventListener('click', () => { $('#valueDialog').showModal(); renderValue(); });
+$('#valueClose').addEventListener('click', () => $('#valueDialog').close());
 
 // ---------------------------------------------------------------- tool trace (Zone 2)
 const TOOL_LABEL = {
@@ -292,13 +477,13 @@ function toneOf(status) {
 }
 function traceStart(id, name, args) {
   const el = document.createElement('li');
-  el.className = 'tcard pending';
+  el.className = 'tcard pending enter';
   el.innerHTML = `<header><code class="fn">${esc(name)}()</code><span class="meta"><span class="src">voice</span><span class="badge info">running…</span></span></header>
     <small>${esc(TOOL_LABEL[name] || '')}</small><pre>${esc(JSON.stringify(args, null, 1))}</pre>`;
   $('#trace').prepend(el);
   traceCards.set(id, el);
 }
-function traceFill(ev) {
+function traceFill(ev, fresh = true) {
   let el = ev.call_id ?? ev.callId ? traceCards.get(ev.call_id ?? ev.callId) : null;
   const name = ev.tool_name ?? ev.toolName, args = ev.args, res = ev.result || {};
   const ms = ev.execution_ms ?? ev.executionMs, sid = ev.session_id ?? ev.sessionId;
@@ -310,7 +495,7 @@ function traceFill(ev) {
   }
   const tone = toneOf(status);
   if (el.classList.contains('cancelled')) return;
-  el.className = `tcard ${tone}`;
+  el.className = `tcard ${tone}${fresh ? ' enter' : ''}`;
   const src = sid && String(sid).startsWith('SES') ? 'voice' : sid === 'UPI-WEBHOOK' ? 'upi webhook' : 'console';
   pingZone('zone2');
   const g = ev.guardrail ? `<div class="guard ${tone === 'bad' ? 'bad' : tone === 'ok' ? 'ok' : ''}">⚠️ ${esc(ev.guardrail)}</div>` : '';
@@ -433,7 +618,7 @@ es.addEventListener('state', (ev) => {
   const first = changes.some((c) => c.reason === 'init');
   if (first) {
     traceCards.clear(); $('#trace').innerHTML = ''; toolCount = 0;
-    [...state.toolEvents].reverse().forEach(traceFill);
+    [...state.toolEvents].reverse().forEach((e) => traceFill(e, false)); // history: no entrance animation
   }
   for (const c of changes) {
     if (c.reason === 'tool' && !first) traceFill(c.detail);
@@ -446,6 +631,7 @@ es.addEventListener('state', (ev) => {
   if (changes.some((c) => ['dispatch', 'payment', 'reversal', 'nudge', 'brief', 'cancellation'].includes(c.reason))) pingZone('zone3');
   if (lat?.count) $('#latStats').textContent = `p50 ${lat.p50} · p90 ${lat.p90} ms · n=${lat.count}`;
   render();
+  renderValue();
 });
 es.onerror = () => setConn(live ? 'error' : '', live ? 'State stream lost' : $('#connText').textContent);
 

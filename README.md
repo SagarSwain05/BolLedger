@@ -9,7 +9,7 @@ WhatsApp UPI payment link in the buyer's language.
 
 > Track 4, Open Innovation: Real-World Voice AI with Google Gemini
 
-**Live app:** https://bolledger-app.onrender.com · **Server status & restart:** https://bolledger-app.onrender.com/status.html
+**Live:** https://bolledger-app.onrender.com (landing) · [/start](https://bolledger-app.onrender.com/start) (set up your counter) · [/app](https://bolledger-app.onrender.com/app) (Command Center) · [/status](https://bolledger-app.onrender.com/status) (health & restart)
 (free tier: the service sleeps after ~15 min idle, and the first visit after that takes about 30–60 s to wake it)
 
 ![tests](https://github.com/SagarSwain05/BolLedger/actions/workflows/test.yml/badge.svg)
@@ -65,6 +65,12 @@ The credit override was accepted only after the server verified that the merchan
 | **Bring your own key** | Visitors can paste their own Gemini key (🔑). It stays in their browser and is used only for their session. The predefined keys act as a capped shared demo key, or are switched off entirely with `ALLOW_SHARED_KEY=false`. |
 | **Durable storage** | MongoDB (e.g. Atlas free M0) mirrors every change, and the khata is restored on restart or redeploy. |
 | **Mobile layout** | On phones and tablets, a bottom bar switches between Voice, Trace and Khata, with a dot when something changes. |
+| **Push-to-talk** | For very loud floors: hold the orb (or Space). The server's voice detection is switched off and Gemini takes turn boundaries from `activityStart`/`activityEnd`. Tested with Hindi speech at 5 dB SNR. |
+| **Voice state you can see and hear** | The orb is green while listening, amber while thinking or checking the khata, indigo while speaking, and red on barge-in. It pulses with whoever is talking. Sound cues mark "listening", "heard you", "dispatched" and "credit risk", so the merchant never has to look. |
+| **Acoustic meter** | Live mic level, noise floor, SNR and a voice-confidence estimate; a mandi-noise injector for demos. |
+| **Try-saying pills** | One tap sends a scripted turn (risky order, correction + UPI, Odia-English order, owner brief) into the live session, so a judge can test without speaking. |
+| **Cost & time saved** | Header pill: AI cost from real token usage, voice actions, cost per action vs. the manual baseline, time saved, and implied gross margin at ₹499/seat. |
+| **Landing + onboarding** | `/` explains the product. `/start` is a demo sign-in: name, counter, reply language, talk mode, a **mic and noise check** that recommends push-to-talk when it's loud, and an optional own key. |
 
 ## Architecture
 
@@ -181,6 +187,17 @@ Key settings (see `.env.example` for all):
    confirmation, and two parallel tools run: stock 120 → 100, khata +₹18,400 (due in 15 days), WhatsApp card.
 3. *"Aaj ka total hisaab aur low-stock alert batao."* The agent speaks the brief; sugar is flagged.
 4. Click **Simulate buyer paid**. The payment settles the oldest invoice first, and overdue drops live.
+
+## How it was verified (real audio, not just text)
+
+- **Real audio through the server:** macOS TTS (Hindi "Lekha", Indian-English "Rishi") produced the merchant's lines. Brown noise and truck horns were mixed in at **10 dB SNR** (and 5 dB for push-to-talk), and the result was streamed as live 20 ms PCM frames. The barge-in line was streamed *over* the agent's spoken warning.
+- **Real browser:** headless Chrome ran `/app` with the synthesized speech as its **fake microphone**, driven over the DevTools protocol. That run exercised the AudioWorklets, local VAD, orb states, transcripts, tool trace, latency and cost UI end to end.
+- **Results:**
+  - Hindi transcribed word-for-word.
+  - Barge-in fired 0.3 s after the merchant started talking; the agent went silent 166 ms after that.
+  - The corrected order was committed without asking again.
+  - Turn latency was 1.1–2.1 s from end of speech, and Gemini cost about ₹0.34 per voice action.
+- **NON_BLOCKING tools:** an A/B test on `gemini-3.8-live` showed no latency gain, and the agent went silent after tool calls, so they stay off.
 
 ## Measured results
 

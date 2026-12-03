@@ -1,0 +1,82 @@
+/* Landing + onboarding pages (shares tokens with styles.css) */
+body.site { background: var(--bg); }
+.site-nav { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 12px 24px; background: rgb(255 255 255 / .9); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
+.site-nav nav { display: flex; gap: 18px; align-items: center; }
+.site-nav nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; }
+.site-nav nav a:hover { color: var(--text); }
+.btn.lg { padding: 11px 18px; font-size: 15px; border-radius: 12px; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+.hero { display: grid; grid-template-columns: 1.1fr .9fr; gap: 40px; align-items: center; padding: 56px 0 40px; }
+.eyebrow { display: inline-block; font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--brand);
+  background: #ccfbf1; padding: 4px 10px; border-radius: 999px; }
+.hero h1 { font-size: clamp(36px, 5vw, 56px); line-height: 1.05; letter-spacing: -.03em; margin: 14px 0 12px; }
+.hero h1 em { font-style: normal; color: var(--brand); }
+.hero .lede { font-size: 18px; line-height: 1.55; color: #334155; margin: 0 0 22px; max-width: 560px; }
+.cta { display: flex; gap: 10px; flex-wrap: wrap; }
+.hero-note { font-size: 13px; color: var(--muted); margin-top: 12px; }
+.convo { background: #0b1220; color: #e2e8f0; border-radius: 18px; padding: 18px; box-shadow: 0 20px 50px rgb(15 23 42 / .25); display: grid; gap: 10px; font-size: 14px; }
+.convo .say { padding: 10px 12px; border-radius: 12px; line-height: 1.45; }
+.convo .m { background: #1e293b; justify-self: end; max-width: 90%; }
+.convo .a { background: #064e3b; max-width: 92%; }
+.convo .tool { font-family: var(--mono); font-size: 12px; color: #a7f3d0; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.convo .tool span { background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 2px 6px; }
+.convo .tool .w { color: #fcd34d; } .convo .tool .ok { color: #6ee7b7; }
+.convo .cut { font-size: 11px; font-weight: 800; color: #fca5a5; letter-spacing: .06em; }
+.convo small { color: #94a3b8; }
+section.block { padding: 48px 0; border-top: 1px solid var(--border); }
+section.block h2.title { font-size: 28px; letter-spacing: -.02em; text-transform: none; color: var(--text); margin: 0 0 6px; }
+section.block p.sub { color: var(--muted); margin: 0 0 24px; font-size: 16px; max-width: 720px; line-height: 1.5; }
+.cards3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.cards3 .card h3, .feat h3 { margin: 6px 0 6px; font-size: 16px; }
+.cards3 .card p, .feat p { margin: 0; color: #475569; font-size: 14px; line-height: 1.5; }
+.ico { font-size: 22px; }
+.steps { counter-reset: step; }
+.steps .card { position: relative; padding-top: 40px; }
+.steps .card::before { counter-increment: step; content: counter(step); position: absolute; top: 12px; left: 14px; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--brand); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; }
+.feats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.feat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.metric { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.metric b { display: block; font-size: 26px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.metric span { font-size: 13px; color: var(--muted); }
+.disclaimer { font-size: 12px; color: var(--muted); margin-top: 12px; }
+.biz { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.site-footer { border-top: 1px solid var(--border); padding: 24px 0 40px; color: var(--muted); font-size: 13px; }
+.site-footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.site-footer a { color: var(--muted); }
+
+/* onboarding */
+.onboard { max-width: 640px; margin: 32px auto 60px; padding: 0 16px; display: grid; gap: 14px; }
+.onboard h1 { font-size: 28px; letter-spacing: -.02em; margin: 0; }
+.onboard .card h2 { margin-bottom: 10px; }
+.field { display: grid; gap: 4px; margin-bottom: 10px; font-size: 13px; font-weight: 700; }
+.field input, .field select { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); font: inherit; font-weight: 500; background: var(--surface); }
+.choice { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.choice label { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; cursor: pointer; font-size: 13px; display: grid; gap: 2px; }
+.choice label b { font-size: 14px; }
+.choice label span { color: var(--muted); }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice label:has(input:checked) { border-color: var(--brand); background: #f0fdfa; box-shadow: 0 0 0 2px #99f6e4; }
+.choice label:has(input:focus-visible) { outline: 3px solid var(--brand-2); }
+.miccheck { display: grid; gap: 8px; }
+.miccheck .meter { height: 14px; }
+.checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 14px; }
+.checks li::before { content: "○ "; color: var(--muted); }
+.checks li.ok::before { content: "✓ "; color: var(--safe); font-weight: 800; }
+.checks li.bad::before { content: "✗ "; color: var(--danger); font-weight: 800; }
+.say-this { background: var(--surface-2); border: 1px dashed var(--border); border-radius: 10px; padding: 8px 10px; font-size: 14px; }
+
+@media (max-width: 900px) {
+  .hero { grid-template-columns: 1fr; padding-top: 32px; }
+  .cards3, .feats, .biz { grid-template-columns: 1fr 1fr; }
+  .metrics { grid-template-columns: 1fr 1fr; }
+  .site-nav nav a:not(.btn) { display: none; }
+}
+@media (max-width: 560px) {
+  .wrap { padding: 0 16px; }
+  .site-nav { padding: 10px 16px; }
+  .cards3, .feats, .biz, .choice { grid-template-columns: 1fr; }
+}

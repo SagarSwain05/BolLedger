@@ -65,6 +65,12 @@ export const config = {
     inText: Number(process.env.PRICE_IN_TEXT || 0.5), outText: Number(process.env.PRICE_OUT_TEXT || 2),
     usdInr: Number(process.env.USD_INR || 85),
   },
+  // Baselines for the "cost & time saved" view (manual process = phone the accountant / flip the ledger).
+  economics: {
+    manualMinutesPerTxn: Number(process.env.MANUAL_MINUTES_PER_TXN || 4),
+    manualCostPerTxn: Number(process.env.MANUAL_COST_PER_TXN || 15),
+    seatPricePerMonth: Number(process.env.SEAT_PRICE_INR || 499),
+  },
   risk: {
     overdueDaysWarning: 30,
     overdueDaysBlocked: 60,

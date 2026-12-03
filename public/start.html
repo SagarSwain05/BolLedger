@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Start BolLedger</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/landing.css" />
+</head>
+<body class="site">
+  <header class="site-nav">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="30" height="30" /><div><h1>BolLedger</h1><p>Set up your counter</p></div></a>
+    <nav><a class="btn" href="/app">Skip →</a></nav>
+  </header>
+
+  <main class="onboard">
+    <h1>Set up your counter</h1>
+    <p class="foot" style="margin:0">Demo sign-in: there's no password, and these preferences are saved only in this browser. Everyone shares the same demo ledger.</p>
+
+    <form id="startForm" class="card" autocomplete="on">
+      <h2>1 · Who's at the counter</h2>
+      <label class="field">Your name <input id="name" name="name" placeholder="e.g. Sagar" maxlength="40" autocomplete="name" /></label>
+      <label class="field">Counter / godown <input id="counter" name="counter" placeholder="e.g. Godown 1, Cuttack" maxlength="40" /></label>
+
+      <h2>2 · How you talk</h2>
+      <label class="field">BolLedger replies in
+        <select id="lang">
+          <option value="auto">The same mix I speak (recommended)</option>
+          <option value="hinglish">Hinglish</option>
+          <option value="odia-en">Odia-English</option>
+          <option value="hindi">Hindi</option>
+          <option value="english">English</option>
+        </select>
+      </label>
+      <div class="choice" role="radiogroup" aria-label="Talk mode">
+        <label><input type="radio" name="mode" value="auto" checked /><b>Hands-free</b><span>Just speak; it hears when you stop. Interrupt any time.</span></label>
+        <label><input type="radio" name="mode" value="ptt" /><b>Push-to-talk</b><span>Hold the mic (or Space) while speaking. Best on very loud floors.</span></label>
+      </div>
+    </form>
+
+    <section class="card miccheck" aria-labelledby="mict">
+      <h2 id="mict">3 · Microphone &amp; noise check</h2>
+      <button class="btn" id="micTest" type="button">🎙 Test my microphone</button>
+      <div class="meter-row"><span class="meter-label">Level</span><div class="meter"><i id="lvl"></i><b id="floor"></b></div><span class="meter-val" id="lvlDb">— dB</span></div>
+      <p class="say-this">Now say: <b>"Gupta Stores ka balance batao"</b></p>
+      <ul class="checks">
+        <li id="cPerm">Microphone allowed</li>
+        <li id="cNoise">Background noise measured</li>
+        <li id="cVoice">Your voice detected clearly</li>
+      </ul>
+      <p class="foot" id="micAdvice"></p>
+    </section>
+
+    <section class="card" aria-labelledby="keyt">
+      <h2 id="keyt">4 · Gemini key</h2>
+      <p class="foot" id="keyInfo">Checking…</p>
+      <label class="field">Your own Gemini API key (optional) <input id="key" type="password" placeholder="Paste a key from aistudio.google.com/apikey" autocomplete="off" spellcheck="false" /></label>
+      <p class="foot" id="keyMsg" aria-live="polite"></p>
+    </section>
+
+    <button class="btn primary lg" id="go" type="button">Enter the Command Center →</button>
+  </main>
+
+  <script type="module">
+    const $ = (s) => document.querySelector(s);
+    const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
+    const profile = store.get('bolledger.profile', {});
+    $('#name').value = profile.name || '';
+    $('#counter').value = profile.counter || '';
+    $('#lang').value = profile.lang || 'auto';
+    if (profile.mode === 'ptt') document.querySelector('input[name=mode][value=ptt]').checked = true;
+    let savedKey = ''; try { savedKey = localStorage.getItem('bolledger.geminiKey') || ''; } catch {}
+    $('#key').value = savedKey;
+
+    const cfg = await fetch('/api/config').then((r) => r.json()).catch(() => ({}));
+    $('#keyInfo').textContent = cfg.sharedKeyAvailable
+      ? `A shared demo key is available (sessions up to ${cfg.limits?.sharedSessionMinutes ?? 15} min, a few at a time). Add your own key for unlimited sessions.`
+      : 'This deployment has no shared key, so add your own Gemini key to use live voice.';
+
+    // ---- mic & noise check (Web Audio analyser; nothing leaves the browser)
+    let ctx, stream, raf;
+    $('#micTest').addEventListener('click', async () => {
+      if (stream) return stopMic();
+      const mark = (id, ok) => { $(id).className = ok ? 'ok' : 'bad'; };
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (e) {
+        mark('#cPerm', false);
+        $('#micAdvice').textContent = 'Microphone blocked. Click the 🔒 / mic icon in the address bar and allow it.';
+        return;
+      }
+      mark('#cPerm', true);
+      document.querySelector('.miccheck .meter').classList.add('on');
+      $('#micTest').textContent = '⏹ Stop test';
+      ctx = new AudioContext();
+      const an = ctx.createAnalyser(); an.fftSize = 2048;
+      ctx.createMediaStreamSource(stream).connect(an);
+      const buf = new Float32Array(an.fftSize);
+      let floor = null, peak = -120, voicedFrames = 0, frames = 0;
+      const pct = (db) => Math.max(0, Math.min(100, ((db + 70) / 70) * 100));
+      const loop = () => {
+        an.getFloatTimeDomainData(buf);
+        let s = 0; for (const x of buf) s += x * x;
+        const db = 20 * Math.log10(Math.max(Math.sqrt(s / buf.length), 1e-5));
+        frames++;
+        floor = floor == null ? db : (db < floor + 6 ? floor * 0.97 + db * 0.03 : floor);
+        if (frames > 40) $('#cNoise').className = 'ok';
+        const snr = db - floor;
+        if (snr > 12) { voicedFrames++; peak = Math.max(peak, db); }
+        $('#lvl').style.width = `${pct(db)}%`; $('#lvl').classList.toggle('hot', snr > 12);
+        $('#floor').style.left = `${pct(floor)}%`;
+        $('#lvlDb').textContent = `${Math.round(db)} dB`;
+        if (voicedFrames > 25) {
+          $('#cVoice').className = 'ok';
+          const s2 = Math.round(peak - floor);
+          $('#micAdvice').textContent = s2 >= 20 ? `Great: your voice is ${s2} dB above the background. Hands-free will work well.`
+            : s2 >= 12 ? `OK: ${s2} dB above the background. Hands-free works; on a louder floor switch to push-to-talk.`
+            : `Noisy: only ${s2} dB above the background. Push-to-talk is recommended.`;
+          if (s2 < 12) document.querySelector('input[name=mode][value=ptt]').checked = true;
+        } else if (frames > 60) {
+          $('#micAdvice').textContent = floor > -35 ? `It's loud here (noise ≈ ${Math.round(floor)} dB). Push-to-talk is recommended.` : 'Background is quiet. Now say the sentence above.';
+        }
+        raf = requestAnimationFrame(loop);
+      };
+      loop();
+    });
+    function stopMic() { cancelAnimationFrame(raf); stream?.getTracks().forEach((t) => t.stop()); ctx?.close(); stream = null; $('#micTest').textContent = '🎙 Test again'; }
+
+    // ---- save & go
+    $('#go').addEventListener('click', async () => {
+      const key = $('#key').value.trim();
+      if (key && key !== savedKey) {
+        $('#keyMsg').textContent = 'Checking your key…';
+        const r = await fetch('/api/keys/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ apiKey: key }) }).then((x) => x.json()).catch(() => ({ ok: false }));
+        if (!r.ok) { $('#keyMsg').textContent = `❌ ${r.error || 'Key rejected'}. Fix it or clear the field.`; return; }
+      }
+      if (!key && !cfg.sharedKeyAvailable) { $('#keyMsg').textContent = 'A key is required on this deployment.'; return; }
+      try { key ? localStorage.setItem('bolledger.geminiKey', key) : localStorage.removeItem('bolledger.geminiKey'); } catch {}
+      store.set('bolledger.profile', {
+        ...profile, name: $('#name').value.trim(), counter: $('#counter').value.trim(), lang: $('#lang').value,
+        mode: document.querySelector('input[name=mode]:checked').value, onboardedAt: new Date().toISOString(),
+      });
+      stopMic();
+      location.href = '/app';
+    });
+  </script>
+</body>
+</html>

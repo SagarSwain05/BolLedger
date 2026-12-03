@@ -48,8 +48,9 @@ store.on('change', (evt) => {
 });
 setInterval(() => { for (const res of sseClients) res.write(': ping\n\n'); }, 20000).unref();
 
+const PAGES = { '/': '/index.html', '/app': '/app.html', '/start': '/start.html', '/status': '/status.html' };
 async function serveStatic(req, res, urlPath) {
-  const rel = urlPath === '/' ? '/index.html' : decodeURIComponent(urlPath);
+  const rel = PAGES[urlPath] || decodeURIComponent(urlPath);
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep)) return send(res, 403, 'Forbidden');
   try {
@@ -103,7 +104,7 @@ const server = http.createServer(async (req, res) => {
         model: config.liveModel, voice: config.voice,
         sharedKeyAvailable: config.allowSharedKey && config.geminiApiKeys.length > 0,
         nonBlockingTools: config.nonBlockingTools, merchant: config.merchant, tools: TOOL_NAMES, risk: config.risk,
-        pricing: config.pricing, limits: { sharedSessionMinutes: config.limits.sharedSessionMinutes },
+        pricing: config.pricing, economics: config.economics, limits: { sharedSessionMinutes: config.limits.sharedSessionMinutes },
         durableStorage: persistenceStatus().enabled,
       });
     }

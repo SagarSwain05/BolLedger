@@ -133,10 +133,32 @@ test('full live loop: setup, audio both ways, tools, barge-in, cancellation roll
   client.close();
 });
 
+test('push-to-talk: server VAD off, activity markers forwarded, reply language in prompt', async () => {
+  received = [];
+  const client = new WebSocket(`ws://127.0.0.1:${APP_PORT}/live`);
+  const events = [];
+  client.onmessage = (ev) => typeof ev.data === 'string' && events.push(JSON.parse(ev.data));
+  await once(client, 'open');
+  client.send(JSON.stringify({ type: 'start', mode: 'ptt', lang: 'odia-en' }));
+  const setup = (await waitFor(() => received.find((m) => m.setup))).setup;
+  assert.equal(setup.realtimeInputConfig.automaticActivityDetection.disabled, true);
+  assert.match(setup.systemInstruction.parts[0].text, /REPLY LANGUAGE PREFERENCE: Reply in Odia/);
+  mockConn.sendJson({ setupComplete: {} });
+  await waitFor(() => events.find((e) => e.state === 'ready' && e.mode === 'ptt'));
+  client.send(JSON.stringify({ type: 'activity_start' }));
+  client.send(new Int16Array(320).buffer);
+  client.send(JSON.stringify({ type: 'activity_end' }));
+  await waitFor(() => received.some((m) => m.realtimeInput?.activityStart) && received.some((m) => m.realtimeInput?.activityEnd));
+  const order = received.filter((m) => m.realtimeInput).map((m) => Object.keys(m.realtimeInput)[0]);
+  assert.deepEqual(order, ['activityStart', 'audio', 'activityEnd']);
+  client.close();
+});
+
 test('REST + static + SSE endpoints', async () => {
   const base = `http://127.0.0.1:${APP_PORT}`;
-  const html = await fetch(base + '/').then((r) => r.text());
-  assert.match(html, /BolLedger Command Center/);
+  assert.match(await fetch(base + '/').then((r) => r.text()), /Bolo\. <em>Khata ho gaya/); // landing
+  assert.match(await fetch(base + '/app').then((r) => r.text()), /BolLedger Command Center/);
+  assert.match(await fetch(base + '/start').then((r) => r.text()), /Set up your counter/);
   assert.equal((await fetch(base + '/../package.json')).status, 404);
   assert.equal((await fetch(base + '/healthz').then((r) => r.json())).ok, true);
   const st = await fetch(base + '/api/status').then((r) => r.json());

@@ -18,6 +18,9 @@
 | UI: 3-zone Command Center, mobile zone switcher, IGST/advance/ageing display, prices from config | ✅ |
 | Tests: 27 (rules, ledger correctness, live loop vs mock Gemini, MongoDB persistence) + GitHub Actions CI | ✅ |
 | Deployed: Render free tier (Frankfurt) | ✅ |
+| Landing page `/`, onboarding sign-in `/start` with mic & noise check | ✅ |
+| Voice UX: orb state machine, barge-in flash + counter, sound cues, acoustic meter (SNR, confidence), push-to-talk, reply-language preference, try-saying pills, cost & time-saved panel, 5-tab fix | ✅ |
+| Verified with real audio (TTS + noise via WebSocket) and the real browser app (fake mic via DevTools protocol) | ✅ |
 
 ## Known gaps (production hardening, intentionally out of scope for the demo)
 

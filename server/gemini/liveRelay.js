@@ -21,8 +21,21 @@ export const KEY_PATTERN = /^[A-Za-z0-9._-]{20,200}$/;
 
 const NB_TOOLS = new Set(['evaluate_credit_and_stock', 'get_daily_executive_brief', 'get_buyer_khata', 'get_stock']);
 
-export function buildSetup(resumeHandle) {
+export const REPLY_LANGS = {
+  auto: 'Mirror the merchant\'s language mix.',
+  hinglish: 'Reply in Hinglish (Hindi + English, Latin script in transcripts).',
+  'odia-en': 'Reply in Odia mixed with English trade terms.',
+  hindi: 'Reply in Hindi.',
+  english: 'Reply in simple Indian English.',
+};
+
+/**
+ * @param {string|null} resumeHandle
+ * @param {{ptt?:boolean, lang?:string}} [opts] ptt = push-to-talk: server VAD off, client sends activityStart/End.
+ */
+export function buildSetup(resumeHandle, { ptt = false, lang = 'auto' } = {}) {
   const store = getStore();
+  const langRule = REPLY_LANGS[lang] || REPLY_LANGS.auto;
   return {
     setup: {
       model: `models/${config.liveModel}`,
@@ -30,10 +43,10 @@ export function buildSetup(resumeHandle) {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: config.voice } } },
       },
-      systemInstruction: { parts: [{ text: systemPrompt({ buyers: store.buyers(), inventory: store.inventory() }) }] },
+      systemInstruction: { parts: [{ text: `${systemPrompt({ buyers: store.buyers(), inventory: store.inventory() })}\n\nREPLY LANGUAGE PREFERENCE: ${langRule}` }] },
       tools: toolDeclarations(),
       realtimeInputConfig: {
-        automaticActivityDetection: {
+        automaticActivityDetection: ptt ? { disabled: true } : {
           disabled: false,
           startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH', // catch fast barge-ins
           endOfSpeechSensitivity: 'END_SENSITIVITY_LOW', // don't cut off a merchant who pauses mid-thought
@@ -92,7 +105,14 @@ export class LiveSession {
         noteUserInput(this.id);
         return this.#up({ clientContent: { turns: [{ role: 'user', parts: [{ text: String(msg.text).slice(0, 2000) }] }], turnComplete: true } });
       case 'audio_end':
-        return this.ready && this.#up({ realtimeInput: { audioStreamEnd: true } });
+        return this.ready && !this.ptt && this.#up({ realtimeInput: { audioStreamEnd: true } });
+      // Push-to-talk: the merchant's hold/release marks the turn (works in 80 dB noise where VAD can't).
+      case 'activity_start':
+        if (this.ready && this.ptt) { noteUserInput(this.id); this.#up({ realtimeInput: { activityStart: {} } }); }
+        return;
+      case 'activity_end':
+        if (this.ready && this.ptt) this.#up({ realtimeInput: { activityEnd: {} } });
+        return;
       case 'latency':
         if (Number.isFinite(msg.ms) && msg.ms > 0 && msg.ms < 30000) {
           getStore().logLatency(this.id, msg.ms, msg.kind || 'turn');
@@ -103,9 +123,11 @@ export class LiveSession {
     }
   }
 
-  start({ apiKey } = {}) {
+  start({ apiKey, mode, lang } = {}) {
     if (this.active) return this.connect();
     this.userKey = null;
+    this.ptt = mode === 'ptt';
+    this.lang = Object.hasOwn(REPLY_LANGS, lang) ? lang : 'auto';
     if (apiKey != null && apiKey !== '') {
       if (!KEY_PATTERN.test(String(apiKey))) return this.#fail('BAD_KEY', 'That does not look like a Gemini API key.');
       this.userKey = String(apiKey);
@@ -157,7 +179,7 @@ export class LiveSession {
     this.upstream = ws;
     this.#emit({ type: 'status', state: 'connecting' });
 
-    ws.addEventListener('open', () => ws.send(JSON.stringify(buildSetup(this.resumeHandle))));
+    ws.addEventListener('open', () => ws.send(JSON.stringify(buildSetup(this.resumeHandle, { ptt: this.ptt, lang: this.lang }))));
     ws.addEventListener('message', (ev) => {
       const text = typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8');
       let msg;
@@ -199,7 +221,7 @@ export class LiveSession {
       this.ready = true;
       this.everReady = true;
       this.reconnects = 0;
-      this.#emit({ type: 'status', state: 'ready', setupMs: Math.round(performance.now() - t0), keyMode: this.keyMode });
+      this.#emit({ type: 'status', state: 'ready', setupMs: Math.round(performance.now() - t0), keyMode: this.keyMode, mode: this.ptt ? 'ptt' : 'auto', lang: this.lang });
       return;
     }
     if (msg.serverContent) this.#onServerContent(msg.serverContent);

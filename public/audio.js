@@ -56,6 +56,43 @@ export class AudioEngine {
   }
 
   play(buf) { this.player?.port.postMessage({ type: 'push', pcm: buf }, [buf]); }
+
+  /** RMS (0..1) of what the agent is saying right now — drives the orb while it speaks. */
+  outLevel() {
+    if (!this.outAnalyser) return 0;
+    const d = this.#outBuf ??= new Float32Array(this.outAnalyser.fftSize);
+    this.outAnalyser.getFloatTimeDomainData(d);
+    let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i];
+    return Math.sqrt(s / d.length);
+  }
+  #outBuf;
+
+  /**
+   * Earcons — short audible cues so a merchant with busy hands and eyes knows what happened.
+   * Played on the speaker path only (never mixed into the mic uplink).
+   */
+  async cue(name) {
+    if (this.cuesMuted) return;
+    await this.initPlayback();
+    const ctx = this.playCtx, t = ctx.currentTime;
+    const tone = (f, start, dur, type = 'sine', gain = 0.12) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + start);
+      g.gain.linearRampToValueAtTime(gain, t + start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + start + dur);
+      o.connect(g).connect(ctx.destination); o.start(t + start); o.stop(t + start + dur + 0.02);
+    };
+    switch (name) {
+      case 'listen': tone(660, 0, 0.12); tone(990, 0.1, 0.16); break; // rising: "I'm listening"
+      case 'heard': tone(1320, 0, 0.05, 'sine', 0.06); break; // soft tick: "got it, thinking"
+      case 'commit': tone(1568, 0, 0.09, 'triangle', 0.1); tone(2093, 0.08, 0.22, 'triangle', 0.1); break; // cha-ching
+      case 'warn': tone(330, 0, 0.14, 'square', 0.05); tone(262, 0.16, 0.2, 'square', 0.05); break; // low double
+      case 'error': tone(180, 0, 0.25, 'sawtooth', 0.05); break;
+      case 'stop': tone(520, 0, 0.06, 'sine', 0.07); break; // barge-in acknowledged
+      default:
+    }
+  }
   clear() { this.player?.port.postMessage({ type: 'clear' }); }
   duck(gain) { this.player?.port.postMessage({ type: 'duck', gain }); }
   setGate(enabled, threshold) { this.capture?.port.postMessage({ type: 'gate', gate: { enabled, threshold } }); }
