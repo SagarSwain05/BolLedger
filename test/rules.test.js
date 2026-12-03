@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+process.env.BOLLEDGER_TEST = '1'; // never load .env (production secrets)
+process.env.MONGODB_URI = '';
 process.env.BOLLEDGER_DB = ':memory:';
 const { executeTool, rollbackToolCall } = await import('../server/erp/rulesEngine.js');
 const { getStore } = await import('../server/erp/store.js');

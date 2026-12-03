@@ -68,15 +68,21 @@ export function status({ store, liveSessions, persistence }) {
     },
     storage: { working: 'sqlite', durable: persistence.enabled ? 'mongodb' : 'none (data resets on restart)', ...persistence },
     db: { ...db, latency: store.latencyStats() },
-    restart: { cooldownSec: config.limits.restartCooldownSec, availableInSec: Math.max(0, Math.ceil((lastRestartAt + config.limits.restartCooldownSec * 1000 - Date.now()) / 1000)) },
+    restart: { cooldownSec: config.limits.restartCooldownSec, availableInSec: Math.max(0, Math.ceil(restartWaitMs() / 1000)) },
     keepAlive: keepAliveUrl() ? 'on' : 'off (service may idle on the free tier)',
     recentErrors: errors,
   };
 }
 
 /** Restart is open to any visitor (no token) but globally rate-limited by a cooldown. */
+// The cooldown is measured from BOTH the last request and process start: in-memory state is wiped by the
+// restart itself, so "uptime < cooldown" is what stops a restart loop across restarts.
+const restartWaitMs = () => Math.max(
+  lastRestartAt + config.limits.restartCooldownSec * 1000 - Date.now(),
+  config.limits.restartCooldownSec * 1000 - process.uptime() * 1000,
+);
 export function requestRestart(shutdown) {
-  const waitMs = lastRestartAt + config.limits.restartCooldownSec * 1000 - Date.now();
+  const waitMs = restartWaitMs();
   if (waitMs > 0) return { ok: false, retryInSec: Math.ceil(waitMs / 1000) };
   lastRestartAt = Date.now();
   setTimeout(() => shutdown(1, 'restart requested from status page'), 200);

@@ -6,7 +6,10 @@ import path from 'node:path';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const envFile = path.join(ROOT, '.env');
-if (existsSync(envFile)) {
+// Never load the developer's .env under the test runner: it holds production secrets (Gemini keys,
+// the production MONGODB_URI), and tests must not touch production data.
+const underTest = !!process.env.NODE_TEST_CONTEXT || process.env.BOLLEDGER_TEST === '1';
+if (!underTest && existsSync(envFile)) {
   for (const raw of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;

@@ -6,6 +6,8 @@ import { once } from 'node:events';
 import { acceptUpgrade } from '../server/lib/ws.js';
 
 const MOCK_PORT = 18931, APP_PORT = 18932;
+process.env.BOLLEDGER_TEST = '1'; // never load .env (production secrets)
+process.env.MONGODB_URI = '';
 process.env.BOLLEDGER_DB = ':memory:';
 process.env.GEMINI_API_KEYS = 'test-key';
 process.env.GEMINI_LIVE_URL = `ws://127.0.0.1:${MOCK_PORT}/mock`;
@@ -145,6 +147,10 @@ test('REST + static + SSE endpoints', async () => {
   assert.ok(cfg.pricing.inAudio > 0);
   // Cross-site browser writes are refused; same-origin is fine.
   assert.equal((await fetch(base + '/api/reset', { method: 'POST', headers: { origin: 'https://evil.example' } })).status, 403);
+  // A freshly started server refuses restarts (cooldown counts from boot, so restart loops are impossible).
+  const rs = await fetch(base + '/api/restart', { method: 'POST' });
+  assert.equal(rs.status, 429);
+  assert.ok((await rs.json()).retryInSec > 0);
   assert.equal((await fetch(base + '/api/keys/verify', { method: 'POST', body: JSON.stringify({ apiKey: 'nope' }) })).status, 400);
   const r = await fetch(base + '/api/tools/get_stock', { method: 'POST', body: '{}' }).then((x) => x.json());
   assert.equal(r.response.items.length, 6);

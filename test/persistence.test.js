@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const uri = process.env.MONGODB_TEST_URI;
+process.env.BOLLEDGER_TEST = '1'; // never load .env (production secrets)
+process.env.MONGODB_URI = '';
 process.env.BOLLEDGER_DB = ':memory:';
 
 test('ledger survives a restart via MongoDB', { skip: !uri && 'set MONGODB_TEST_URI to run' }, async () => {
