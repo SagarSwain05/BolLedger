@@ -20,7 +20,7 @@ const sessionInputAt = new Map(); // sessionId -> ms of last merchant input (spe
 export function noteUserInput(sessionId) { sessionInputAt.set(sessionId, Date.now()); }
 export function noteModelOutput(sessionId) {
   for (const d of drafts.values()) {
-    if (d.sessionId === sessionId && !d.warnedAt && d.risk_flag !== 'SAFE') d.warnedAt = Date.now();
+    if (d.sessionId === sessionId && !d.warnedAt && (d.risk_flag !== 'SAFE' || d.price_flag)) d.warnedAt = Date.now();
   }
 }
 export function forgetSession(sessionId) {
@@ -43,7 +43,7 @@ export function discardDrafts(sessionId, reason = 'DISCARDED') {
 }
 /** Warnings issued for this buyer in this session (newest first). */
 function warningDrafts({ sessionId, buyerId }) {
-  return [...drafts.values()].reverse().filter((d) => d.sessionId === sessionId && d.buyer_id === buyerId && d.status !== 'COMMITTED' && d.risk_flag !== 'SAFE');
+  return [...drafts.values()].reverse().filter((d) => d.sessionId === sessionId && d.buyer_id === buyerId && d.status !== 'COMMITTED' && (d.risk_flag !== 'SAFE' || d.price_flag));
 }
 
 // ---------------- helpers ----------------
@@ -84,6 +84,33 @@ function quantityFor(sku, quantity, unit) {
   if (r.error) throw new ToolError(r.error, r.detail || 'Quantity must be a positive number.');
   if (!Number.isInteger(r.qty)) throw new ToolError('FRACTIONAL_QUANTITY', `${r.qty} ${sku.unit} is not a whole ${sku.unit}. Ask the merchant to round.`, { converted_qty: r.qty });
   return r;
+}
+
+/** Quoted counter rate vs list and floor (minimum allowed) rate. */
+function priceCheck(sku, rate) {
+  const quoted = rate != null && rate !== '' && Number(rate) > 0 ? round2(Number(rate)) : null;
+  const used = quoted ?? sku.unitPrice;
+  const floor = sku.floorPrice ?? null;
+  const below = floor != null && used < floor;
+  return {
+    used, check: {
+      quoted_rate: quoted, list_rate: sku.unitPrice, floor_rate: floor, below_floor: below,
+      discount_pct: quoted ? round2(((sku.unitPrice - quoted) / sku.unitPrice) * 100) : 0,
+      margin_per_unit: sku.costPrice != null ? round2(used - sku.costPrice) : null,
+    },
+  };
+}
+
+/** If a credit order exceeds the remaining limit, propose: part on credit, the rest paid now. */
+function splitOption(buyer, unitPrice, qty, mode) {
+  if (mode !== 'credit') return null;
+  const headroom = Math.max(0, buyer.creditLimit - buyer.currentDue + buyer.advanceBalance);
+  const creditQty = Math.min(qty, Math.floor(headroom / unitPrice));
+  if (creditQty >= qty || creditQty <= 0) return creditQty <= 0 && headroom < unitPrice ? { credit_headroom: round2(headroom), credit_qty: 0, pay_now_qty: qty, pay_now_value: round2(qty * unitPrice) } : null;
+  return {
+    credit_headroom: round2(headroom), credit_qty: creditQty, credit_value: round2(creditQty * unitPrice),
+    pay_now_qty: qty - creditQty, pay_now_value: round2((qty - creditQty) * unitPrice),
+  };
 }
 
 function riskAssessment(buyer, orderValue, paymentMode) {
@@ -128,43 +155,62 @@ function allocatePayment(buyer, amount) {
 const nextId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}${randomUUID().slice(0, 4).toUpperCase()}`;
 
 // ---------------- tools ----------------
+/** Low-stock SKUs -> suggested purchase quantity (refill to 2x the reorder level, rounded up to 5). */
+function restockSuggestions() {
+  return store().inventory().filter((k) => k.lowStock).map((k) => {
+    const qty = Math.max(5, Math.ceil((k.reorderThreshold * 2 - k.stockQty) / 5) * 5);
+    return { sku_id: k.skuId, sku_name: k.name, stock_qty: k.stockQty, reorder_threshold: k.reorderThreshold, suggested_qty: qty, unit: k.unit, est_cost: round2(qty * (k.costPrice ?? k.unitPrice)) };
+  });
+}
+
 const TOOLS = {
   evaluate_credit_and_stock(args, ctx) {
     const mode = MODES.has(args.payment_mode) ? args.payment_mode : 'credit';
     const buyer = findBuyer(args);
     const sku = findSku(args);
     const q = quantityFor(sku, args.quantity, args.unit);
-    const orderValue = round2(q.qty * sku.unitPrice);
+    const price = priceCheck(sku, args.rate);
+    const orderValue = round2(q.qty * price.used);
     const stockOk = sku.stockQty >= q.qty;
     const risk = riskAssessment(buyer, orderValue, mode);
-    const status = stockOk ? (risk.flag === 'SAFE' ? 'OK' : risk.flag) : 'INSUFFICIENT_STOCK';
+    const status = !stockOk ? 'INSUFFICIENT_STOCK' : risk.flag !== 'SAFE' ? risk.flag : price.check.below_floor ? 'PRICE_BELOW_FLOOR' : 'OK';
+    const split = risk.flag !== 'SAFE' ? splitOption(buyer, price.used, q.qty, mode) : null;
     let recommended = 'PROCEED_WITH_DISPATCH';
     if (!stockOk) recommended = `REDUCE_QUANTITY_TO_MAX_${sku.stockQty}`;
     else if (risk.flag === 'BLOCKED') recommended = 'CREDIT_BLOCKED_ASK_FOR_CASH_OR_UPI_PAYMENT_FIRST';
-    else if (risk.flag === 'RISK_WARNING') recommended = 'WARN_MERCHANT_ASK_OVERRIDE_OR_SEND_UPI_LINK';
+    else if (risk.flag === 'RISK_WARNING') recommended = split?.credit_qty ? 'WARN_AND_OFFER_SPLIT_OR_UPI_LINK' : 'WARN_MERCHANT_ASK_OVERRIDE_OR_SEND_UPI_LINK';
+    if (stockOk && price.check.below_floor) recommended += '__AND_CONFIRM_RATE_BELOW_FLOOR';
 
     const result = {
       status, buyer_id: buyer.id, buyer_name: buyer.name, buyer_language: buyer.preferredLanguage,
       sku_id: sku.skuId, sku_name: sku.name, quantity: q.qty, unit: sku.unit,
       ...(q.convertedFrom ? { converted_from: q.convertedFrom } : {}),
-      unit_price: sku.unitPrice, order_value: orderValue, payment_mode: mode,
+      unit_price: price.used, price_check: price.check, price_flag: price.check.below_floor ? 'BELOW_FLOOR' : null,
+      order_value: orderValue, payment_mode: mode,
       available_stock: sku.stockQty, stock_after_dispatch: stockOk ? sku.stockQty - q.qty : null,
       current_due: buyer.currentDue, overdue_amount: buyer.overdueAmount, overdue_days: buyer.overdueDays,
       advance_balance: buyer.advanceBalance, credit_limit: buyer.creditLimit, credit_days: buyer.creditDays,
       current_utilization_pct: buyer.utilizationPct, projected_due: risk.projectedDue,
       projected_utilization_pct: risk.projectedUtilizationPct, risk_flag: risk.flag, risk_reasons: risk.reasons,
-      suggested_upi_collection: risk.suggestedUpiCollection, recommended_action: recommended,
+      suggested_upi_collection: risk.suggestedUpiCollection, split_option: split, recommended_action: recommended,
       spoken_figures: {
         order_value: inr(orderValue), current_due: inr(buyer.currentDue), overdue_amount: inr(buyer.overdueAmount),
         credit_limit: inr(buyer.creditLimit), suggested_upi_collection: inr(risk.suggestedUpiCollection),
+        ...(split?.credit_qty ? { split: `${split.credit_qty} ${sku.unit} on credit (${inr(split.credit_value)}), ${split.pay_now_qty} ${sku.unit} paid now (${inr(split.pay_now_value)})` } : {}),
+        ...(price.check.below_floor ? { rate: `${inr(price.used)} is below the minimum ${inr(price.check.floor_rate)}` } : {}),
       },
     };
+    // Draft diff: what did this order look like before the merchant changed it?
+    const prev = [...drafts.values()].reverse().find((d) => d.sessionId === ctx.sessionId && d.buyer_id === buyer.id && d.sku_id === sku.skuId && d.status !== 'COMMITTED');
+    if (prev) result.previous = { quantity: prev.quantity, unit: prev.unit, payment_mode: prev.payment_mode, unit_price: prev.unit_price, order_value: prev.order_value };
     discardDrafts(ctx.sessionId, 'SUPERSEDED');
     const draftId = nextId('DRAFT');
-    setDraft({ draftId, sessionId: ctx.sessionId, status: 'PENDING', ts: new Date().toISOString(), ...result });
+    // Draft lifecycle status must not be overwritten by the evaluation's own status (kept as eval_status).
+    setDraft({ ...result, eval_status: result.status, draftId, sessionId: ctx.sessionId, status: 'PENDING', ts: new Date().toISOString() });
     result.draft_id = draftId;
     const guardrail = !stockOk ? `Insufficient stock: ${sku.stockQty} ${sku.unit} available`
-      : risk.flag !== 'SAFE' ? `Credit risk ${risk.flag}: ${risk.reasons.join(', ')}` : null;
+      : [risk.flag !== 'SAFE' ? `Credit risk ${risk.flag}: ${risk.reasons.join(', ')}` : null,
+        price.check.below_floor ? `Rate ${inr(price.used)} below floor ${inr(price.check.floor_rate)}` : null].filter(Boolean).join(' · ') || null;
     return { result, guardrail };
   },
 
@@ -176,6 +222,15 @@ const TOOLS = {
 
     const mode = MODES.has(args.payment_mode) ? args.payment_mode : 'credit';
     const override = args.override_risk === true || args.override_risk === 'true';
+    const overridePrice = args.override_price === true || args.override_price === 'true';
+    const heardAfterWarning = (buyerId, kind) => {
+      const candidates = warningDrafts({ sessionId: ctx.sessionId, buyerId }).filter((d) => (kind === 'price' ? d.price_flag : d.risk_flag !== 'SAFE'));
+      if (!candidates.length) throw new ToolError('EVALUATE_FIRST', 'Call evaluate_credit_and_stock and tell the merchant the risk before committing.');
+      const heard = sessionInputAt.get(ctx.sessionId) || 0;
+      const ok = candidates.find((d) => d.warnedAt && heard > d.warnedAt);
+      if (!ok) throw new ToolError('CONFIRMATION_NOT_HEARD', 'The merchant has not responded since the warning. Say it and wait for an explicit confirmation.', { draft_id: candidates[0].draftId });
+      return ok;
+    };
     let draftUsed = null;
     const result = s.transaction(() => {
       // Re-read inside the transaction so concurrent counters can't oversell.
@@ -183,7 +238,12 @@ const TOOLS = {
       const sku = findSku(args);
       const q = quantityFor(sku, args.quantity, args.unit);
       if (sku.stockQty < q.qty) throw new ToolError('INSUFFICIENT_STOCK', `Only ${sku.stockQty} ${sku.unit} of ${sku.name} in stock.`, { available_stock: sku.stockQty });
-      const orderValue = round2(q.qty * sku.unitPrice);
+      const price = priceCheck(sku, args.rate);
+      if (price.check.below_floor) {
+        if (!overridePrice) throw new ToolError('PRICE_BELOW_FLOOR', `${inr(price.used)} per ${sku.unit} is below the minimum ${inr(price.check.floor_rate)}. Tell the merchant and only commit with override_price=true after they confirm.`, { price_check: price.check });
+        if (isVoice(ctx.sessionId)) heardAfterWarning(buyer.id, 'price');
+      }
+      const orderValue = round2(q.qty * price.used);
       const risk = riskAssessment(buyer, orderValue, mode);
       if (risk.flag === 'BLOCKED') {
         throw new ToolError('CREDIT_BLOCKED', `${buyer.name} is blocked for credit (${risk.reasons.join(', ')}). Only cash/UPI dispatch allowed.`, { current_due: buyer.currentDue, overdue_days: buyer.overdueDays });
@@ -192,23 +252,13 @@ const TOOLS = {
         if (!override) {
           throw new ToolError('REQUIRES_CONFIRMATION', `Credit risk for ${buyer.name}: ${risk.reasons.join(', ')}. Warn the merchant, and only after they confirm retry with override_risk=true and the draft_id.`, { risk_reasons: risk.reasons, current_due: buyer.currentDue, overdue_days: buyer.overdueDays });
         }
-        if (isVoice(ctx.sessionId)) {
-          // Deterministic check: a warning for this buyer was produced AND voiced, and the merchant spoke afterwards.
-          // (A re-evaluation of a corrected quantity in the same turn is fine: an earlier voiced warning counts.)
-          const candidates = warningDrafts({ sessionId: ctx.sessionId, buyerId: buyer.id });
-          if (!candidates.length) throw new ToolError('EVALUATE_FIRST', `Call evaluate_credit_and_stock for ${buyer.name} and tell the merchant the risk before committing.`);
-          const heard = sessionInputAt.get(ctx.sessionId) || 0;
-          const confirmed = candidates.find((d) => d.warnedAt && heard > d.warnedAt);
-          if (!confirmed) {
-            throw new ToolError('CONFIRMATION_NOT_HEARD', 'The merchant has not responded since the credit warning. Say the warning and wait for an explicit confirmation.', { draft_id: candidates[0].draftId });
-          }
-          draftUsed = confirmed;
-        }
+        // Deterministic check (voice): a warning for this buyer was produced AND voiced, and the merchant spoke afterwards.
+        if (isVoice(ctx.sessionId)) draftUsed = heardAfterWarning(buyer.id, 'credit');
       }
       const txId = nextId('TX');
       const invoiceNo = s.nextInvoiceNo(fiscalYear());
       const dueDate = mode === 'credit' ? addDays(istDate(), Number(args.credit_days) > 0 ? Math.min(180, Math.round(Number(args.credit_days))) : buyer.creditDays) : null;
-      const invoice = buildInvoice({ invoiceNo, buyer, sku, quantity: q.qty, paymentMode: mode, dueDate });
+      const invoice = buildInvoice({ invoiceNo, buyer, sku: { ...sku, unitPrice: price.used }, quantity: q.qty, paymentMode: mode, dueDate });
       const remaining = sku.stockQty - q.qty;
       s.setStock(sku.skuId, remaining);
       // Credit: existing advance is consumed first; the rest becomes an open invoice with a due date.
@@ -219,15 +269,17 @@ const TOOLS = {
         if (advanceUsed) s.setAdvance(buyer.id, buyer.advanceBalance - advanceUsed);
       }
       s.insertTx({
-        tx_id: txId, buyer_id: buyer.id, kind: 'DISPATCH', sku_id: sku.skuId, quantity: q.qty, unit_price: sku.unitPrice,
+        tx_id: txId, buyer_id: buyer.id, kind: 'DISPATCH', sku_id: sku.skuId, quantity: q.qty, unit_price: price.used,
         amount: orderValue, payment_mode: mode, override_risk: override && risk.flag !== 'SAFE', risk_at_commit: risk.flag,
         invoice, invoice_no: invoiceNo, due_date: dueDate, open_amount: open, tool_call_id: ctx.callId, session_id: ctx.sessionId,
-        note: draftUsed ? `override confirmed after warning ${draftUsed.draftId}` : null,
+        note: [draftUsed ? `credit override confirmed after warning ${draftUsed.draftId}` : null,
+          price.check.below_floor ? `rate ${price.used} below floor ${price.check.floor_rate} (confirmed)` : price.check.quoted_rate ? `quoted rate ${price.used}` : null].filter(Boolean).join('; ') || null,
       });
       const updatedDue = s.recomputeDue(buyer.id);
       return {
         status: 'COMMITTED', tx_id: txId, invoice_no: invoiceNo, buyer_id: buyer.id, buyer_name: buyer.name,
-        sku_id: sku.skuId, sku_name: sku.name, quantity: q.qty, unit: sku.unit, order_value: orderValue, payment_mode: mode,
+        sku_id: sku.skuId, sku_name: sku.name, quantity: q.qty, unit: sku.unit, unit_price: price.used, order_value: orderValue, payment_mode: mode,
+        below_floor_rate: price.check.below_floor,
         previous_stock: sku.stockQty, remaining_stock: remaining, low_stock_alert: remaining < sku.reorderThreshold,
         previous_due: buyer.currentDue, updated_due: updatedDue, advance_used: advanceUsed, due_date: dueDate,
         risk_overridden: override && risk.flag !== 'SAFE',
@@ -235,11 +287,9 @@ const TOOLS = {
         spoken_figures: { order_value: inr(orderValue), updated_due: inr(updatedDue) },
       };
     });
-    for (const d of drafts.values()) {
-      if (d.sessionId === ctx.sessionId && d.buyer_id === result.buyer_id && d.sku_id === result.sku_id && d.status !== 'COMMITTED') {
-        setDraft({ ...d, status: 'COMMITTED', committed_qty: result.quantity, tx_id: result.tx_id });
-      }
-    }
+    // Mark only the latest draft for this buyer+product as committed (earlier ones were replaced, not dispatched).
+    const latest = [...drafts.values()].reverse().find((d) => d.sessionId === ctx.sessionId && d.buyer_id === result.buyer_id && d.sku_id === result.sku_id && d.status !== 'COMMITTED');
+    if (latest) setDraft({ ...latest, status: 'COMMITTED', committed_qty: result.quantity, tx_id: result.tx_id });
     s.changed('dispatch', result);
     return { result, guardrail: result.risk_overridden ? `Override verified: merchant confirmed after the spoken warning${draftUsed ? ` (${draftUsed.draftId})` : ' (console)'}` : null };
   },
@@ -352,6 +402,31 @@ const TOOLS = {
     };
   },
 
+  place_restock_order(args, ctx) {
+    const s = store();
+    const dup = s.poByCall(ctx.callId);
+    if (dup) return { result: { status: 'PLACED', duplicate: true, po_id: dup.po_id, total: dup.total } };
+    let items;
+    if (Array.isArray(args.items) && args.items.length) {
+      items = args.items.map((it) => {
+        const k = findSku(it);
+        const qty = Math.round(Number(it.quantity));
+        if (!(qty > 0)) throw new ToolError('INVALID_QUANTITY', `Quantity for ${k.name} must be positive.`);
+        return { sku_id: k.skuId, sku_name: k.name, qty, unit: k.unit, est_cost: round2(qty * (k.costPrice ?? k.unitPrice)) };
+      });
+    } else {
+      items = restockSuggestions().map((r) => ({ sku_id: r.sku_id, sku_name: r.sku_name, qty: r.suggested_qty, unit: r.unit, est_cost: r.est_cost }));
+    }
+    if (!items.length) throw new ToolError('NOTHING_TO_ORDER', 'No product is below its reorder level.');
+    const total = round2(items.reduce((a, i) => a + i.est_cost, 0));
+    const poId = nextId('PO');
+    const message = `नमस्ते, ${config.merchant.name} की तरफ़ से ऑर्डर (${poId}):\n` + items.map((i) => `• ${i.sku_name}: ${i.qty} ${i.unit}`).join('\n') + `\nअनुमानित राशि: ${inr(total)}। कृपया डिलीवरी की तारीख बताएं।`;
+    const po = { po_id: poId, status: 'PLACED', items, total, supplier: 'Primary distributor', message, tool_call_id: ctx.callId, session_id: ctx.sessionId };
+    s.insertPo(po);
+    s.changed('restock', po);
+    return { result: { status: 'PLACED', po_id: poId, items, total, supplier_message: message, spoken_figures: { total: inr(total) } } };
+  },
+
   get_daily_executive_brief() {
     const s = store();
     const since = startOfTodayIST();
@@ -383,6 +458,7 @@ const TOOLS = {
       top_overdue_buyer: top ? { name: top.name, overdue_amount: top.overdueAmount, overdue_days: top.overdueDays } : null,
       low_stock_skus: inventory.filter((k) => k.lowStock).map((k) => ({ name: k.name, stock_qty: k.stockQty, unit: k.unit, reorder_threshold: k.reorderThreshold })),
       units_dispatched_by_sku: Object.entries(bySku).map(([id, qty]) => ({ sku: s.sku(id)?.name, qty })),
+      restock_suggestions: restockSuggestions(),
     };
     result.spoken_figures = {
       total_revenue: inr(result.total_revenue), credit_extended: inr(result.credit_extended),

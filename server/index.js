@@ -10,6 +10,7 @@ import { getStore } from './erp/store.js';
 import { initPersistence, persistenceStatus, closePersistence } from './erp/persistence.js';
 import { executeTool, listDrafts, TOOL_NAMES } from './erp/rulesEngine.js';
 import { LiveSession, liveSessions, KEY_PATTERN } from './gemini/liveRelay.js';
+import { voiceNote } from './gemini/tts.js';
 import { status, checkGemini, installProcessGuards, startKeepAlive, recordError, requestRestart, onBeforeExit, probeKey } from './lib/ops.js';
 
 const PUBLIC = path.join(ROOT, 'public');
@@ -19,7 +20,10 @@ const MIME = {
 };
 
 const store = getStore();
-const state = () => ({ ...store.snapshot(), drafts: listDrafts() });
+// The latest owner brief is kept so a dashboard opened later still shows it.
+let lastBrief = null;
+store.on('change', (e) => { if (e.reason === 'brief') lastBrief = e.detail; if (e.reason === 'reset') lastBrief = null; });
+const state = () => ({ ...store.snapshot(), drafts: listDrafts(), brief: lastBrief });
 
 function send(res, code, body, headers = {}) {
   const isStr = typeof body === 'string' || Buffer.isBuffer(body);
@@ -104,7 +108,7 @@ const server = http.createServer(async (req, res) => {
         model: config.liveModel, voice: config.voice,
         sharedKeyAvailable: config.allowSharedKey && config.geminiApiKeys.length > 0,
         nonBlockingTools: config.nonBlockingTools, merchant: config.merchant, tools: TOOL_NAMES, risk: config.risk,
-        pricing: config.pricing, economics: config.economics, limits: { sharedSessionMinutes: config.limits.sharedSessionMinutes },
+        pricing: config.pricing, economics: config.economics, voiceFeatures: { affectiveDialog: config.affectiveDialog, proactiveAudio: config.proactiveAudio }, limits: { sharedSessionMinutes: config.limits.sharedSessionMinutes },
         durableStorage: persistenceStatus().enabled,
       });
     }
@@ -130,6 +134,17 @@ const server = http.createServer(async (req, res) => {
       if (n.paid) return send(res, 409, { error: 'Already paid' });
       const out = await executeTool('record_payment', { buyer_id: n.buyer_id, amount: n.amount, mode: 'upi', message_id: n.message_id }, { sessionId: 'UPI-WEBHOOK', callId: `upi-${n.message_id}` });
       return send(res, 200, out);
+    }
+    const voiceMatch = p.match(/^\/api\/nudges\/([A-Z0-9-]+)\/voice$/);
+    if (voiceMatch && req.method === 'GET') {
+      if (!allow('tts', ip, 6)) return send(res, 429, { error: 'Too many voice notes. Try again in a minute.' });
+      const n = store.nudge(voiceMatch[1]);
+      if (!n) return send(res, 404, { error: 'Nudge not found' });
+      try {
+        const audio = await voiceNote(n);
+        res.writeHead(200, { 'content-type': 'audio/wav', 'content-length': audio.length, 'cache-control': 'private, max-age=3600' });
+        return res.end(audio);
+      } catch (e) { recordError('tts', e); return send(res, 502, { error: 'Voice note unavailable right now.' }); }
     }
     if (p === '/api/reset' && req.method === 'POST') {
       if (!allow('reset', ip, 3)) return send(res, 429, { error: 'Too many resets.' });

@@ -137,3 +137,70 @@ test('reversing a partly-paid credit invoice returns the paid part as advance', 
   assert.equal(store.buyer('BUY-04').currentDue, 0);
   assert.equal(store.buyer('BUY-04').advanceBalance, 3000);
 });
+
+test('price floor: a quoted rate below the minimum needs an explicit, heard confirmation', async () => {
+  store.seed();
+  const ev = await run('evaluate_credit_and_stock', { buyer_name: 'Ramesh', sku_query: 'basmati', quantity: 20, rate: 2250 });
+  assert.equal(ev.status, 'PRICE_BELOW_FLOOR');
+  assert.equal(ev.price_check.floor_rate, 2300);
+  assert.equal(ev.order_value, 45000);
+  const args = { buyer_name: 'Ramesh', sku_query: 'basmati', quantity: 20, rate: 2250, payment_mode: 'credit' };
+  assert.equal((await run('commit_khata_dispatch', args)).status, 'PRICE_BELOW_FLOOR');
+  const ok = await run('commit_khata_dispatch', { ...args, override_price: true }); // console: explicit click
+  assert.equal(ok.status, 'COMMITTED');
+  assert.equal(ok.unit_price, 2250);
+  assert.equal(store.tx(ok.tx_id).invoice.total, 45000);
+  // voice session: override_price alone is not enough without a voiced warning + merchant reply
+  const S = 'SES-price';
+  await run('evaluate_credit_and_stock', { buyer_name: 'Lakshmi', sku_query: 'ghee', quantity: 1, rate: 7000 }, S);
+  assert.equal((await run('commit_khata_dispatch', { buyer_name: 'Lakshmi', sku_query: 'ghee', quantity: 1, rate: 7000, payment_mode: 'cash', override_price: true }, S)).status, 'CONFIRMATION_NOT_HEARD');
+  await sleep(3); noteModelOutput(S); await sleep(3); noteUserInput(S);
+  assert.equal((await run('commit_khata_dispatch', { buyer_name: 'Lakshmi', sku_query: 'ghee', quantity: 1, rate: 7000, payment_mode: 'cash', override_price: true }, S)).status, 'COMMITTED');
+});
+
+test('smart split: credit order over the remaining limit proposes part credit, part paid now', async () => {
+  store.seed();
+  const ev = await run('evaluate_credit_and_stock', { buyer_name: 'Gupta', sku_query: 'sarso tel', quantity: 50 });
+  assert.equal(ev.status, 'RISK_WARNING');
+  assert.deepEqual({ c: ev.split_option.credit_qty, p: ev.split_option.pay_now_qty }, { c: 5, p: 45 }); // ₹5,000 headroom / ₹920
+  assert.equal(ev.split_option.credit_value, 4600);
+  assert.equal(ev.split_option.pay_now_value, 41400);
+});
+
+test('draft diff: a re-evaluation records what the order looked like before', async () => {
+  store.seed();
+  const S = 'SES-diff';
+  await run('evaluate_credit_and_stock', { buyer_name: 'Gupta', sku_query: 'oil', quantity: 50 }, S);
+  const ev2 = await run('evaluate_credit_and_stock', { buyer_name: 'Gupta', sku_query: 'oil', quantity: 20 }, S);
+  assert.equal(ev2.previous.quantity, 50);
+  assert.equal(ev2.quantity, 20);
+});
+
+test('restock: brief suggests low-stock refills; order placed once per tool call', async () => {
+  store.seed();
+  const b = await run('get_daily_executive_brief', {});
+  const sugar = b.restock_suggestions.find((r) => r.sku_id === 'SKU-SUGAR-50');
+  assert.equal(sugar.stock_qty, 22);
+  assert.equal(sugar.suggested_qty, 30); // refill to 2 × 25 = 50 → +28 → rounded up to 30
+  const po = await run('place_restock_order', {}, 'TEST', 'po-call');
+  assert.equal(po.status, 'PLACED');
+  assert.equal(po.items[0].sku_id, 'SKU-SUGAR-50');
+  assert.equal(po.total, 30 * 1960);
+  assert.equal((await run('place_restock_order', {}, 'TEST', 'po-call')).duplicate, true);
+  assert.equal(store.purchaseOrders().length, 1);
+  const custom = await run('place_restock_order', { items: [{ sku_query: 'ghee', quantity: 5 }] });
+  assert.equal(custom.items[0].sku_id, 'SKU-GHEE-15');
+});
+
+test('draft keeps its own lifecycle status (PENDING → SUPERSEDED), not the evaluation status', async () => {
+  store.seed();
+  const { listDrafts } = await import('../server/erp/rulesEngine.js');
+  const S = 'SES-life';
+  await run('evaluate_credit_and_stock', { buyer_name: 'Gupta', sku_query: 'oil', quantity: 50 }, S);
+  let mine = listDrafts().filter((d) => d.sessionId === S);
+  assert.equal(mine[0].status, 'PENDING');
+  assert.equal(mine[0].eval_status, 'RISK_WARNING');
+  await run('evaluate_credit_and_stock', { buyer_name: 'Gupta', sku_query: 'oil', quantity: 20 }, S);
+  mine = listDrafts().filter((d) => d.sessionId === S);
+  assert.deepEqual(mine.map((d) => d.status), ['PENDING', 'SUPERSEDED']);
+});

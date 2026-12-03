@@ -19,6 +19,11 @@ let keyCursor = 0; // round-robin across predefined keys
 export const liveSessions = new Set();
 export const KEY_PATTERN = /^[A-Za-z0-9._-]{20,200}$/;
 
+// The model sometimes *says* that it is ignoring off-target speech ("No response needed", "To be ignored as instructed").
+// Such turns are dropped before any audio reaches the speaker.
+const META_REPLY = /(no response|not (meant|directed|addressed) (for|to) me|to be ignored|as instructed|ignor(e|ing) (this|that|it)|no action (needed|required)|koi (jawab|response) nahi|मेरे लिए नहीं)/i;
+const HOLD_MS = 300;
+
 const NB_TOOLS = new Set(['evaluate_credit_and_stock', 'get_daily_executive_brief', 'get_buyer_khata', 'get_stock']);
 
 export const REPLY_LANGS = {
@@ -42,7 +47,9 @@ export function buildSetup(resumeHandle, { ptt = false, lang = 'auto' } = {}) {
       generationConfig: {
         responseModalities: ['AUDIO'],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: config.voice } } },
+        ...(config.affectiveDialog ? { enableAffectiveDialog: true } : {}),
       },
+      ...(config.proactiveAudio ? { proactivity: { proactiveAudio: true } } : {}),
       systemInstruction: { parts: [{ text: `${systemPrompt({ buyers: store.buyers(), inventory: store.inventory() })}\n\nREPLY LANGUAGE PREFERENCE: ${langRule}` }] },
       tools: toolDeclarations(),
       realtimeInputConfig: {
@@ -104,6 +111,23 @@ export class LiveSession {
         if (!this.ready) return this.#emit({ type: 'error', message: 'Live session not connected.' });
         noteUserInput(this.id);
         return this.#up({ clientContent: { turns: [{ role: 'user', parts: [{ text: String(msg.text).slice(0, 2000) }] }], turnComplete: true } });
+      // Camera frame (~1 fps) or a photographed kaccha slip. JPEG, base64.
+      case 'image': {
+        if (!this.ready) return;
+        const data = String(msg.data || '');
+        if (!/^[A-Za-z0-9+/=]+$/.test(data) || data.length > 360_000) return this.#emit({ type: 'error', code: 'BAD_IMAGE', message: 'Image too large or invalid (max ~250 KB JPEG).' });
+        const now = Date.now();
+        if (msg.mode === 'frame') {
+          if (now - (this.lastFrameAt || 0) < 900) return; // ~1 fps is what the Live API expects
+          this.lastFrameAt = now;
+          return this.#up({ realtimeInput: { video: { data, mimeType: 'image/jpeg' } } });
+        }
+        if (now - (this.lastPhotoAt || 0) < 3000) return this.#emit({ type: 'error', code: 'SLOW_DOWN', message: 'One photo every few seconds, please.' });
+        this.lastPhotoAt = now;
+        noteUserInput(this.id);
+        const parts = [{ inlineData: { mimeType: 'image/jpeg', data } }, { text: String(msg.text || 'Is parchi (kaccha slip) ko padho aur iska hisaab batao.').slice(0, 500) }];
+        return this.#up({ clientContent: { turns: [{ role: 'user', parts }], turnComplete: true } });
+      }
       case 'audio_end':
         return this.ready && !this.ptt && this.#up({ realtimeInput: { audioStreamEnd: true } });
       // Push-to-talk: the merchant's hold/release marks the turn (works in 80 dB noise where VAD can't).
@@ -234,10 +258,56 @@ export class LiveSession {
     if (msg.usageMetadata) this.#emit({ type: 'usage', usage: msg.usageMetadata });
   }
 
+  // ---- per-turn hold: buffer the first ≤300 ms of a reply until its first words prove it is real speech ----
+  #turnStart() {
+    if (this.turn?.active) return;
+    this.turn = { active: true, hold: true, audio: [], text: [], said: '', suppressed: false };
+    this.turn.timer = setTimeout(() => this.#flush(), HOLD_MS);
+  }
+  #flush() {
+    const t = this.turn;
+    if (!t || !t.hold || t.suppressed) return;
+    t.hold = false; clearTimeout(t.timer);
+    for (const txt of t.text) this.#emit({ type: 'output_transcript', text: txt });
+    for (const b of t.audio) this.client.send(b);
+    t.audio = []; t.text = [];
+  }
+  #suppress() {
+    const t = this.turn;
+    t.suppressed = true; t.hold = false; t.audio = []; t.text = []; clearTimeout(t.timer);
+    this.#emit({ type: 'suppressed', reason: 'off-target speech' });
+  }
+  #turnEnd() {
+    if (!this.turn) return;
+    if (this.turn.hold) this.#flush();
+    clearTimeout(this.turn.timer);
+    this.turn.active = false;
+  }
+  #outText(text) {
+    this.#turnStart();
+    const t = this.turn;
+    if (t.suppressed) return;
+    t.said += text;
+    if (t.hold) {
+      t.text.push(text);
+      if (META_REPLY.test(t.said)) return this.#suppress();
+      if (t.said.replace(/[\s\u200b]/g, '').length >= 4) this.#flush();
+      return;
+    }
+    this.#emit({ type: 'output_transcript', text });
+  }
+  #outAudio(buf) {
+    this.#turnStart();
+    const t = this.turn;
+    if (t.suppressed) return;
+    if (t.hold) t.audio.push(buf); else this.client.send(buf);
+  }
+
   #onServerContent(sc) {
     if (sc.interrupted) {
       // Barge-in: the client flushes its playback buffer; unconfirmed drafts are discarded.
       discardDrafts(this.id);
+      if (this.turn) { clearTimeout(this.turn.timer); this.turn = null; } // barge-in: drop anything held
       this.#emit({ type: 'interrupted' });
     }
     if (sc.inputTranscription?.text) {
@@ -246,18 +316,18 @@ export class LiveSession {
     }
     if (sc.outputTranscription?.text) {
       noteModelOutput(this.id);
-      this.#emit({ type: 'output_transcript', text: sc.outputTranscription.text });
+      this.#outText(sc.outputTranscription.text);
     }
     for (const part of sc.modelTurn?.parts || []) {
       if (part.inlineData?.data && String(part.inlineData.mimeType || '').startsWith('audio/')) {
         noteModelOutput(this.id);
-        this.client.send(Buffer.from(part.inlineData.data, 'base64'));
+        this.#outAudio(Buffer.from(part.inlineData.data, 'base64'));
       } else if (part.text && !part.thought) {
         this.#emit({ type: 'model_text', text: part.text });
       }
     }
     if (sc.generationComplete) this.#emit({ type: 'generation_complete' });
-    if (sc.turnComplete) this.#emit({ type: 'turn_complete' });
+    if (sc.turnComplete) { this.#turnEnd(); this.#emit({ type: 'turn_complete' }); }
   }
 
   async #onToolCall({ functionCalls = [] }) {

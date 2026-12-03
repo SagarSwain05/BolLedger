@@ -33,6 +33,10 @@ export const config = {
   voice: process.env.GEMINI_VOICE || 'Aoede',
   nonBlockingTools: bool(process.env.GEMINI_NON_BLOCKING_TOOLS, false),
   vadSilenceMs: Number(process.env.GEMINI_VAD_SILENCE_MS || 650),
+  // Native-audio extras: tone that adapts to the speaker, and staying silent for speech not addressed to the agent.
+  affectiveDialog: bool(process.env.GEMINI_AFFECTIVE_DIALOG, false), // breaks sessions on gemini-3.8/4-live (tested): off
+  proactiveAudio: bool(process.env.GEMINI_PROACTIVE_AUDIO, true),
+  ttsModel: process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts',
   // Overridable so tests can point the relay at a mock Gemini server.
   liveUrl: process.env.GEMINI_LIVE_URL ||
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',

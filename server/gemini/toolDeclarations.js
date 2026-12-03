@@ -16,6 +16,7 @@ const declarations = [
         quantity: N('Quantity as spoken (number).'),
         unit: S('Unit as spoken: bora, katta, peti, carton, tin, quintal, kg. Omit if not said.'),
         payment_mode: S('credit (udhaar/khata), cash, or upi. Default credit when merchant says "khata mein likh do".', { enum: ['credit', 'cash', 'upi'] }),
+        rate: N('Per-unit rate in ₹ ONLY if the merchant quotes one ("2,250 ke rate pe"). Omit to use the list rate.'),
       },
       required: ['buyer_name', 'sku_query', 'quantity'],
     },
@@ -33,6 +34,8 @@ const declarations = [
         payment_mode: S('credit, cash or upi.', { enum: ['credit', 'cash', 'upi'] }),
         override_risk: { type: 'BOOLEAN', description: 'true only if the merchant explicitly confirmed proceeding on credit despite a RISK_WARNING. The server verifies the merchant actually spoke after the warning.' },
         draft_id: S('draft_id returned by evaluate_credit_and_stock (links this commit to the warning the merchant heard).'),
+        rate: N('Per-unit rate in ₹ if the merchant quoted one. Omit for the list rate.'),
+        override_price: { type: 'BOOLEAN', description: 'true only if the merchant explicitly confirmed a rate below the minimum (floor) rate after you told them.' },
         credit_days: N('Credit period in days if the merchant states one ("15 din ke udhaar pe"). Omit to use the buyer default.'),
       },
       required: ['buyer_id', 'sku_id', 'quantity', 'payment_mode'],
@@ -50,6 +53,19 @@ const declarations = [
         language: S('Override language: hi, or, en. Omit to use the buyer preference.', { enum: ['hi', 'or', 'en'] }),
       },
       required: ['amount'],
+    },
+  },
+  {
+    name: 'place_restock_order',
+    description: 'Place a purchase (restock) order with the distributor. Use when the owner approves restock ("haan, order place kar do"). Omit items to order the suggested quantities for every low-stock SKU from the daily brief.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        items: {
+          type: 'ARRAY', description: 'Specific items to order (optional).',
+          items: { type: 'OBJECT', properties: { sku_query: S('Product as spoken.'), quantity: N('Quantity in the SKU unit.') }, required: ['sku_query', 'quantity'] },
+        },
+      },
     },
   },
   {

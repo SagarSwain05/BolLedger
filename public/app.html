@@ -29,6 +29,7 @@
           <option value="english">English</option>
         </select>
       </label>
+      <button class="pill pill-btn value-pill" id="valuePill" hidden title="AI cost vs. doing it by hand">₹ <span id="valuePillText"></span></button>
       <button class="pill pill-btn" id="keyBtn" title="Gemini key">🔑 <span id="keyMode">Key</span></button>
       <details class="menu" id="moreMenu">
         <summary class="pill pill-btn" aria-label="More options">⋯ More</summary>
@@ -70,6 +71,7 @@
           <div class="meter" aria-hidden="true"><i id="meterFill"></i><b id="floorMark"></b></div>
           <span class="meter-val" id="dbVal">— dB</span>
         </div>
+        <p class="clarity" id="clarity" hidden></p>
         <div class="meter-stats tech">
           <span><b id="snrVal">—</b> SNR</span>
           <span><b id="confVal">—</b> voice confidence</span>
@@ -94,11 +96,24 @@
       <div class="card try-card">
         <div class="card-head"><h2>Try saying</h2><small>tap to send as a turn</small></div>
         <div class="try-pills">
-          <button class="try" data-say="Bhai, Gupta Stores ke liye 50 carton sarso tel pack kar do, aur unke khata mein daal do.">⚠️ Risky credit order</button>
-          <button class="try" data-say="Ruko, 50 nahi, sirf 20 carton karo, aur 20,000 ka UPI link WhatsApp pe bhej do.">✋ Correction + UPI link</button>
-          <button class="try" data-say="Mahapatra babu ku 2 quintal basmati chaula pathao, khata re lekhi dia.">🗣 Odia-English order</button>
-          <button class="try" data-say="Aaj ka total hisaab aur low-stock alert batao.">📊 Owner brief</button>
+          <button class="try" data-say="Bhai, Gupta Stores ke liye 50 carton sarso tel pack kar do, aur unke khata mein daal do.">1 · ⚠️ Risky credit order</button>
+          <button class="try" data-say="Ruko, 50 nahi, sirf 20 carton karo, aur 20,000 ka UPI link WhatsApp pe bhej do.">2 · ✋ Correction + UPI link</button>
+          <button class="try" data-say="Mahapatra babu ku 2 quintal basmati chaula pathao, khata re lekhi dia.">3 · 🗣 Odia-English order</button>
+          <button class="try" data-say="Ramesh ko 20 bora basmati 2,250 ke rate pe de do, udhaar pe.">4 · 💸 Discounted rate</button>
+          <button class="try" data-say="Aaj ka total hisaab aur low-stock alert batao.">5 · 📊 Owner brief</button>
+          <button class="try" data-say="Haan, restock order place kar do.">6 · 🛒 Approve restock</button>
         </div>
+      </div>
+
+      <div class="card vision-card">
+        <div class="card-head"><h2>Show it</h2><small>a kaccha slip, a bill or a damaged bag</small></div>
+        <div class="vision-row">
+          <label class="btn" for="slipFile">📷 Photo of a slip</label>
+          <input type="file" id="slipFile" accept="image/*" capture="environment" hidden />
+          <button class="btn" type="button" id="camBtn" aria-pressed="false">🎥 Live camera</button>
+        </div>
+        <video id="camPreview" muted playsinline hidden></video>
+        <p class="foot">Then say, for example: "Iska hisaab Mahapatra Kirana ke khata mein chadha do."</p>
       </div>
 
       <form id="textForm" class="text-form" autocomplete="off">
@@ -198,6 +213,15 @@
     <div class="kpis" id="valueKpis"></div>
     <p class="foot" id="valueNote"></p>
     <div class="row-btns"><button class="btn" id="valueClose" type="button">Close</button></div>
+  </dialog>
+
+  <dialog id="slipDialog" class="card key-dialog slip-dialog">
+    <div id="slipBody"></div>
+    <div class="row-btns">
+      <button class="btn" id="slipClose" type="button">Close</button>
+      <a class="btn" id="slipShare" target="_blank" rel="noopener">💬 WhatsApp</a>
+      <button class="btn primary" id="slipPrint" type="button">🖨 Print</button>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

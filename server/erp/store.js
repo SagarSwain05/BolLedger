@@ -9,7 +9,7 @@ import { BUYERS, INVENTORY } from './seedData.js';
 import { config } from '../lib/env.js';
 import { istDate, addDays, daysBetween, now as clockNow } from '../lib/time.js';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 // Tables mirrored to MongoDB, with their primary key column.
 export const TABLES = {
@@ -19,6 +19,7 @@ export const TABLES = {
   whatsapp_nudges: 'message_id',
   tool_events: 'id',
   latency_log: 'id',
+  purchase_orders: 'po_id',
 };
 
 const SCHEMA = `
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS warehouse_inventory (
   sku_id TEXT PRIMARY KEY, name TEXT NOT NULL, aliases TEXT NOT NULL, unit TEXT NOT NULL,
   unit_family TEXT NOT NULL, conversions TEXT NOT NULL, unit_price REAL NOT NULL,
   stock_qty REAL NOT NULL CHECK (stock_qty >= 0), reorder_threshold REAL NOT NULL,
-  hsn TEXT, gst_rate REAL NOT NULL
+  hsn TEXT, gst_rate REAL NOT NULL,
+  cost_price REAL, floor_price REAL               -- purchase cost; lowest rate allowed at the counter
 );
 CREATE TABLE IF NOT EXISTS ledger_transactions (
   tx_id TEXT PRIMARY KEY, ts TEXT NOT NULL, buyer_id TEXT NOT NULL,
@@ -59,6 +61,11 @@ CREATE TABLE IF NOT EXISTS tool_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, session_id TEXT, call_id TEXT,
   tool_name TEXT NOT NULL, args TEXT, result TEXT, execution_ms REAL, guardrail TEXT, status TEXT
 );
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  po_id TEXT PRIMARY KEY, ts TEXT NOT NULL, status TEXT NOT NULL, items TEXT NOT NULL, total REAL NOT NULL,
+  supplier TEXT, message TEXT, tool_call_id TEXT, session_id TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_po_call ON purchase_orders(tool_call_id) WHERE tool_call_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS latency_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, session_id TEXT, latency_ms REAL NOT NULL, kind TEXT
 );
@@ -129,8 +136,8 @@ export class Store extends EventEmitter {
           this.recomputeDue(x.id);
         }
       }
-      const i = this.db.prepare('INSERT INTO warehouse_inventory VALUES (?,?,?,?,?,?,?,?,?,?,?)');
-      for (const x of INVENTORY) i.run(x.skuId, x.name, j(x.aliases), x.unit, x.unitFamily, j(x.conversions), x.unitPrice, x.stockQty, x.reorderThreshold, x.hsn, x.gstRate);
+      const i = this.db.prepare('INSERT INTO warehouse_inventory VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for (const x of INVENTORY) i.run(x.skuId, x.name, j(x.aliases), x.unit, x.unitFamily, j(x.conversions), x.unitPrice, x.stockQty, x.reorderThreshold, x.hsn, x.gstRate, x.costPrice, x.floorPrice);
     });
     this.changed('reset');
   }
@@ -171,6 +178,7 @@ export class Store extends EventEmitter {
       skuId: r.sku_id, name: r.name, aliases: p(r.aliases, []), unit: r.unit, unitFamily: r.unit_family,
       conversions: p(r.conversions, {}), unitPrice: r.unit_price, stockQty: r.stock_qty,
       reorderThreshold: r.reorder_threshold, hsn: r.hsn, gstRate: r.gst_rate, lowStock: r.stock_qty < r.reorder_threshold,
+      costPrice: r.cost_price, floorPrice: r.floor_price,
     };
   }
   #tx(r) { return r && { ...r, invoice: p(r.invoice), allocations: p(r.allocations), override_risk: !!r.override_risk }; }
@@ -211,10 +219,22 @@ export class Store extends EventEmitter {
     const q = (f) => rows[Math.min(rows.length - 1, Math.floor(f * rows.length))];
     return { count: rows.length, p50: Math.round(q(0.5)), p90: Math.round(q(0.9)), min: Math.round(rows[0]) };
   }
+  purchaseOrders(limit = 10) { return this.db.prepare('SELECT * FROM purchase_orders ORDER BY ts DESC LIMIT ?').all(limit).map((r) => ({ ...r, items: p(r.items, []) })); }
+  poByCall(callId) { const r = callId && this.db.prepare('SELECT * FROM purchase_orders WHERE tool_call_id = ?').get(callId); return r ? { ...r, items: p(r.items, []) } : null; }
+  insertPo(o) {
+    this.db.prepare('INSERT INTO purchase_orders VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(o.po_id, o.ts ?? ts(), o.status, j(o.items), o.total, o.supplier ?? null, o.message ?? null, o.tool_call_id ?? null, o.session_id ?? null);
+  }
+  /** Rows restored from an older MongoDB snapshot may lack newer seed fields; fill them in. */
+  backfillFromSeed() {
+    const u = this.db.prepare('UPDATE warehouse_inventory SET cost_price = COALESCE(cost_price, ?), floor_price = COALESCE(floor_price, ?) WHERE sku_id = ?');
+    for (const x of INVENTORY) u.run(x.costPrice, x.floorPrice, x.skuId);
+  }
+
   snapshot() {
     return {
       buyers: this.buyers(), inventory: this.inventory(), transactions: this.transactions(40),
-      nudges: this.nudges(10), toolEvents: this.toolEvents(40), latency: this.latencyStats(), merchant: config.merchant, today: istDate(),
+      nudges: this.nudges(10), purchaseOrders: this.purchaseOrders(5), toolEvents: this.toolEvents(40), latency: this.latencyStats(), merchant: config.merchant, today: istDate(),
     };
   }
 

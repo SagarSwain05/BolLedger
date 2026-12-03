@@ -33,6 +33,7 @@ export async function initPersistence(theStore, { uri = config.mongoUri, dbName 
       for (const [table, docs] of Object.entries(loaded)) store.loadTable(table, docs);
       store.outboxClear(); // loading is not a change to mirror back
     });
+    store.transaction(() => store.backfillFromSeed()); // newer seed fields (mirrored back to MongoDB)
     state.hydratedFrom = 'mongodb';
     store.changed('reset', { source: 'mongodb' });
   } else {

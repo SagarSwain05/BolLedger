@@ -21,6 +21,10 @@
 | Landing page `/`, onboarding sign-in `/start` with mic & noise check | ✅ |
 | Voice UX: orb state machine, barge-in flash + counter, sound cues, acoustic meter (SNR, confidence), push-to-talk, reply-language preference, try-saying pills, cost & time-saved panel, 5-tab fix | ✅ |
 | Verified with real audio (TTS + noise via WebSocket) and the real browser app (fake mic via DevTools protocol) | ✅ |
+| Vision: kaccha-slip photo + 1 fps live camera; verified with a handwritten slip | ✅ |
+| Proactive audio + meta-reply guard (ignores side-talk); affective dialog tested (breaks sessions, kept off) | ✅ |
+| Smart credit split, margin guard (floor rate), live draft diff, restock purchase orders by voice | ✅ |
+| WhatsApp UPI QR (own encoder, decode-verified), Gemini-TTS voice notes, printable bill slip, shareable digest | ✅ |
 
 ## Known gaps (production hardening, intentionally out of scope for the demo)
 

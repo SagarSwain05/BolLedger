@@ -75,6 +75,16 @@ test('full live loop: setup, audio both ways, tools, barge-in, cancellation roll
   assert.ok(events.find((e) => e.type === 'input_transcript' && /Gupta/.test(e.text)));
   assert.ok(events.find((e) => e.type === 'output_transcript'));
 
+  // 3b) a turn where the model narrates that it's ignoring off-target speech never reaches the speaker
+  mockConn.sendJson({ serverContent: { turnComplete: true } });
+  const before = audioChunks.length;
+  mockConn.sendJson({ serverContent: { outputTranscription: { text: 'No response needed.' }, modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: out.toString('base64') } }] } } });
+  mockConn.sendJson({ serverContent: { turnComplete: true } });
+  await waitFor(() => events.find((e) => e.type === 'suppressed'));
+  await new Promise((r) => setTimeout(r, 350));
+  assert.equal(audioChunks.length, before);
+  assert.ok(!events.some((e) => e.type === 'output_transcript' && /No response/.test(e.text)));
+
   // 4) tool call -> executed in-process -> toolResponse upstream
   mockConn.sendJson({ toolCall: { functionCalls: [{ id: 'fc-1', name: 'evaluate_credit_and_stock', args: { buyer_name: 'Gupta Stores', sku_query: 'sarso tel', quantity: 50, unit: 'carton' } }] } });
   const tr1 = await waitFor(() => received.find((m) => m.toolResponse?.functionResponses?.[0]?.id === 'fc-1'));

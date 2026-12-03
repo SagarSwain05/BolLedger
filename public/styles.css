@@ -9,6 +9,7 @@
   color: var(--text); background: var(--bg);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; } /* the hidden attribute must win over component display rules */
 body { margin: 0; background: var(--bg); min-height: 100vh; }
 h1, h2 { margin: 0; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
@@ -251,3 +252,30 @@ body.simple .tech { display: none !important; }
 /* orb scales with the screen so it always fits */
 .orb { width: clamp(96px, 26vw, 128px); height: clamp(96px, 26vw, 128px); }
 @media (max-height: 760px) and (min-width: 761px) { .orb { width: 104px; height: 104px; } .orb-wrap { padding-top: 8px; } }
+
+/* ---------- vision, value, WhatsApp QR, bill slip, draft diff, restock ---------- */
+.value-pill { background: #eef2ff; border-color: #c7d2fe; color: #3730a3; }
+.vision-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.vision-row label.btn { cursor: pointer; }
+#camPreview { width: 100%; max-height: 200px; object-fit: cover; border-radius: 10px; margin-top: 8px; background: #000; }
+.vision-card .foot { margin: 8px 0 0; }
+.clarity { margin: 0; font-size: 13px; font-weight: 700; }
+.clarity.good { color: var(--safe); } .clarity.fair { color: var(--warn); } .clarity.poor { color: var(--danger); }
+.bubble img.thumb { display: block; max-width: 160px; max-height: 120px; border-radius: 8px; margin-bottom: 4px; border: 1px solid var(--border); }
+.wa-body { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start; }
+.wa .qr { display: grid; justify-items: center; gap: 2px; background: #fff; border-radius: 10px; padding: 6px; text-decoration: none; color: #075e54; }
+.wa .qr svg { width: 112px; height: 112px; }
+.wa .qr small { font-size: 10px; font-weight: 700; }
+.wa .actions .btn.s { padding: 5px 9px; font-size: 12px; }
+.ledger .amt { display: grid; justify-items: end; gap: 4px; }
+.bill-btn { padding: 2px 8px !important; font-size: 11px !important; }
+.slip-dialog { max-width: 420px; }
+.draft s.was { color: var(--danger); opacity: .8; }
+.draft mark.now { background: #bbf7d0; color: #065f46; border-radius: 4px; padding: 0 4px; animation: flashG 1.6s ease-out; }
+.draft .warn-line { background: var(--warn-bg); border-radius: 8px; padding: 4px 8px; color: var(--warn); font-weight: 600; }
+.draft .split { background: #eef2ff; color: #3730a3; border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+.sub-h { margin: 14px 0 6px; }
+.restock, .po { border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: grid; gap: 6px; margin-top: 8px; font-size: 13px; }
+.restock .line, .po .line { display: flex; justify-content: space-between; gap: 8px; }
+.restock .actions, .po .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 760px) { .wa-body { grid-template-columns: 1fr; } .wa .qr { justify-self: start; } }

@@ -1,6 +1,7 @@
 // BolLedger Command Center — client session controller & telemetry engine.
 import { AudioEngine, drawScope } from './audio.js';
 import { detectLanguage, tagEntities } from './lang.js';
+import { qrSvg } from './qr.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -164,6 +165,9 @@ function meter(rms, voiced) {
     $('#snrVal').textContent = `${Math.round(snr)} dB`;
     $('#confVal').textContent = `${conf}%`;
     $('#confVal').className = conf >= 70 ? 'good' : conf >= 40 ? 'fair' : 'poor';
+    const cl = $('#clarity'); cl.hidden = false;
+    cl.className = `clarity ${$('#confVal').className}`;
+    cl.textContent = conf >= 70 ? `🎯 Voice clear (${conf}%)` : conf >= 40 ? `🙂 Voice OK (${conf}%). Speak a little closer` : `📢 Too noisy (${conf}%). Try push-to-talk`;
   }
 }
 
@@ -335,6 +339,7 @@ function stopLive(reason) {
   try { ws?.send(JSON.stringify({ type: 'audio_end' })); ws?.send(JSON.stringify({ type: 'stop' })); } catch {}
   ws?.close(); ws = null;
   if (micOn) { audio.stopMic(); micOn = false; $('.meter').classList.remove('on'); }
+  if (camStream) stopCamera();
   audio.clear();
   $('#micBtn').setAttribute('aria-pressed', 'false');
   $('#endBtn').hidden = true;
@@ -456,6 +461,8 @@ function renderValue() {
   const n = voiceActions(), e = cfg.economics;
   const saved = n * e.manualMinutesPerTxn;
   $('#valueText').textContent = n ? `₹${aiInr.toFixed(2)} AI · ${saved} min saved` : `₹${aiInr.toFixed(2)} AI cost`;
+  $('#valuePill').hidden = !n;
+  if (n) $('#valuePillText').textContent = `${(aiInr / n).toFixed(2)}/action · ${saved} min saved`;
   if (!$('#valueDialog').open) return;
   const perTxn = n ? aiInr / n : 0;
   const monthlyAi = perTxn * 40 * 30;
@@ -466,10 +473,12 @@ function renderValue() {
     <div class="kpi"><span>Cost per action</span><b>${n ? '₹' + perTxn.toFixed(2) : '—'}</b><small>vs ₹${e.manualCostPerTxn} manual</small></div>
     <div class="kpi"><span>Time saved</span><b>${saved} min</b><small>${e.manualMinutesPerTxn} min manual lookup per action</small></div>
     <div class="kpi"><span>Est. AI cost / seat / month</span><b>${n ? '₹' + Math.round(monthlyAi) : '—'}</b><small>at 40 actions/day</small></div>
+    <div class="kpi"><span>Cheaper than manual</span><b>${n ? Math.round((1 - perTxn / e.manualCostPerTxn) * 100) + '%' : '—'}</b><small>per action</small></div>
     <div class="kpi"><span>Gross margin at ₹${e.seatPricePerMonth}</span><b>${margin == null ? '—' : Math.round(margin * 100) + '%'}</b><small>SaaS seat price</small></div>`;
   $('#valueNote').textContent = 'AI cost uses the token counts Gemini reports and the per-token prices set on the server (PRICE_*). Manual baselines (minutes and ₹ per lookup) are configurable assumptions, not measurements.';
 }
 $('#valueBtn').addEventListener('click', () => { $('#valueDialog').showModal(); renderValue(); });
+$('#valuePill').addEventListener('click', () => { $('#valueDialog').showModal(); renderValue(); });
 $('#valueClose').addEventListener('click', () => $('#valueDialog').close());
 
 // ---------------------------------------------------------------- activity feed (Zone 2)
@@ -477,16 +486,17 @@ $('#valueClose').addEventListener('click', () => $('#valueDialog').close());
 const TOOL_LABEL = {
   evaluate_credit_and_stock: 'Credit + stock check', commit_khata_dispatch: 'Dispatch + khata entry',
   send_whatsapp_upi_nudge: 'WhatsApp payment link', get_daily_executive_brief: 'Daily summary',
-  record_payment: 'Payment received', reverse_dispatch: 'Undo dispatch', get_buyer_khata: 'Khata lookup', get_stock: 'Stock lookup',
+  record_payment: 'Payment received', reverse_dispatch: 'Undo dispatch', get_buyer_khata: 'Khata lookup', get_stock: 'Stock lookup', place_restock_order: 'Restock order',
 };
 const RUNNING = {
   evaluate_credit_and_stock: 'Checking stock and credit…', commit_khata_dispatch: 'Writing it in the khata…',
   send_whatsapp_upi_nudge: 'Preparing the WhatsApp link…', get_daily_executive_brief: 'Preparing today\'s summary…',
   record_payment: 'Recording the payment…', reverse_dispatch: 'Undoing the entry…', get_buyer_khata: 'Opening the khata…', get_stock: 'Checking stock…',
+  place_restock_order: 'Placing the restock order…',
 };
 function toneOf(status) {
-  if (['OK', 'COMMITTED', 'SENT', 'RECORDED', 'REVERSED'].includes(status)) return 'ok';
-  if (['RISK_WARNING', 'REQUIRES_CONFIRMATION', 'CONFIRMATION_NOT_HEARD', 'EVALUATE_FIRST', 'AMBIGUOUS_BUYER', 'AMBIGUOUS_SKU', 'FRACTIONAL_QUANTITY'].includes(status)) return 'warn';
+  if (['OK', 'COMMITTED', 'SENT', 'RECORDED', 'REVERSED', 'PLACED'].includes(status)) return 'ok';
+  if (['RISK_WARNING', 'PRICE_BELOW_FLOOR', 'REQUIRES_CONFIRMATION', 'CONFIRMATION_NOT_HEARD', 'EVALUATE_FIRST', 'AMBIGUOUS_BUYER', 'AMBIGUOUS_SKU', 'FRACTIONAL_QUANTITY'].includes(status)) return 'warn';
   return 'bad';
 }
 const short = (sku) => String(sku || '').split(' (')[0];
@@ -500,17 +510,20 @@ function summarize(name, status, r, a) {
     case 'INSUFFICIENT_STOCK': return `📦 Not enough stock: only ${r.available_stock} available`;
     case 'CREDIT_BLOCKED': return `⛔ No credit for this buyer: ₹${Number(r.current_due || 0).toLocaleString('en-IN')} due, ${r.overdue_days ?? '?'} days overdue. Cash or UPI only.`;
     case 'REQUIRES_CONFIRMATION': case 'CONFIRMATION_NOT_HEARD': case 'EVALUATE_FIRST': return '✋ Waiting for you to confirm before giving credit';
+    case 'PRICE_BELOW_FLOOR': return `💸 Rate ${inr(r.price_check?.quoted_rate)} is below the minimum ${inr(r.price_check?.floor_rate)}. Asked you to confirm.`;
+    case 'NOTHING_TO_ORDER': return '✅ Stock is healthy. Nothing to reorder.';
     case 'UNIT_MISMATCH': case 'FRACTIONAL_QUANTITY': case 'INVALID_QUANTITY': case 'INVALID_AMOUNT': return `❓ ${r.error}`;
     default:
   }
   switch (name) {
     case 'evaluate_credit_and_stock':
-      if (status === 'RISK_WARNING') return `⚠️ Credit risk: ${r.buyer_name} owes ${inr(r.current_due)}, ${r.overdue_days} days overdue (limit ${inr(r.credit_limit)}). Asked you before sending ${q} ${short(r.sku_name)}.`;
+      if (status === 'RISK_WARNING') return `⚠️ Credit risk: ${r.buyer_name} owes ${inr(r.current_due)}, ${r.overdue_days} days overdue (limit ${inr(r.credit_limit)}). Asked you before sending ${q} ${short(r.sku_name)}${r.split_option?.credit_qty ? `; offered ${r.split_option.credit_qty} on credit + ${r.split_option.pay_now_qty} paid now` : ''}.`;
       if (status === 'BLOCKED') return `⛔ ${r.buyer_name} is blocked for credit: ${inr(r.current_due)} due, ${r.overdue_days} days overdue`;
       return `✅ ${q} ${short(r.sku_name)} for ${r.buyer_name}: in stock (${r.available_stock}), credit OK · ${inr(r.order_value)}`;
     case 'commit_khata_dispatch':
       if (r.duplicate) return '↩️ Already recorded. Not entered twice.';
-      return `🚚 Sent ${q} ${short(r.sku_name)} to ${r.buyer_name} · ${inr(r.order_value)} ${r.payment_mode === 'credit' ? `on khata (due ${r.due_date})` : `paid by ${r.payment_mode}`} · stock now ${r.remaining_stock}${r.low_stock_alert ? ' ⚠️ low' : ''}`;
+      return `🚚 Sent ${q} ${short(r.sku_name)} to ${r.buyer_name} · ${inr(r.order_value)} ${r.payment_mode === 'credit' ? `on khata (due ${r.due_date})` : `paid by ${r.payment_mode}`}${r.below_floor_rate ? ` · special rate ${inr(r.unit_price)}` : ''} · stock now ${r.remaining_stock}${r.low_stock_alert ? ' ⚠️ low' : ''}`;
+    case 'place_restock_order': return `🛒 Restock order ${r.po_id}: ${(r.items || []).map((i) => `${short(i.sku_name)} × ${i.qty}`).join(', ')} · est. ${inr(r.total)}`;
     case 'send_whatsapp_upi_nudge': return `💬 WhatsApp payment link for ${inr(r.amount)} sent to ${r.buyer_name}`;
     case 'record_payment': return `💰 ${inr(r.amount)} received from ${r.buyer_name} · due now ${inr(r.updated_due)}${r.kept_as_advance ? ` · ${inr(r.kept_as_advance)} kept as advance` : ''}`;
     case 'reverse_dispatch': return `↶ Undone: ${r.quantity_restored} ${short(r.sku_name)} back in stock for ${r.buyer_name}`;
@@ -594,29 +607,35 @@ function renderStock() {
       <td>${k.lowStock ? '<span class="badge LOW">LOW STOCK</span>' : '<span class="badge OK">OK</span>'}</td></tr>`;
   }).join('');
 }
+const buyerName = (id) => erp.buyers.find((b) => b.id === id)?.name || id;
 function renderLedger() {
-  const name = (id) => erp.buyers.find((b) => b.id === id)?.name || id;
-  const sku = (id) => erp.inventory.find((k) => k.skuId === id)?.name?.split(' (')[0] || '';
+  const sku = (id) => short(erp.inventory.find((k) => k.skuId === id)?.name);
   $('#ledgerList').innerHTML = erp.transactions.length ? erp.transactions.map((t) => `
     <li class="${t.status}"><span class="badge ${t.kind}">${t.kind}</span>
-      <span><b>${esc(name(t.buyer_id))}</b> ${t.sku_id ? `· ${Math.abs(t.quantity)} × ${esc(sku(t.sku_id))}` : ''} · ${esc(t.payment_mode || '')}
-        ${t.override_risk ? '<span class="badge WARNING">override</span>' : ''}${t.note ? `<small> ${esc(t.note)}</small>` : ''}
-        <small style="display:block">${esc(t.tx_id)} · ${time(t.ts)}${t.invoice_no ? ' · ' + esc(t.invoice_no) : ''}${t.due_date && t.kind === 'DISPATCH' ? ' · due ' + esc(t.due_date) : ''}${t.allocations?.length ? ' · settled ' + t.allocations.map((a) => esc(a.invoice_no)).join(', ') : ''}</small></span>
-      <span class="amt">${inr(t.amount)}</span></li>`).join('') : '<p class="empty">No transactions yet today.</p>';
+      <span><b>${esc(buyerName(t.buyer_id))}</b> ${t.sku_id ? `· ${Math.abs(t.quantity)} × ${esc(sku(t.sku_id))}` : ''} · ${esc(t.payment_mode || '')}
+        ${t.override_risk ? '<span class="badge WARNING">override</span>' : ''}${t.note ? `<small class="tech"> ${esc(t.note)}</small>` : ''}
+        <small style="display:block">${time(t.ts)}${t.invoice_no ? ' · ' + esc(t.invoice_no) : ''}${t.due_date && t.kind === 'DISPATCH' ? ' · due ' + esc(t.due_date) : ''}${t.allocations?.length ? ' · settled ' + t.allocations.map((a) => esc(a.invoice_no)).join(', ') : ''}</small></span>
+      <span class="amt">${inr(t.amount)}${t.invoice ? `<button class="btn s bill-btn" data-bill="${esc(t.tx_id)}">🧾 Bill</button>` : ''}</span></li>`).join('') : '<p class="empty">No transactions yet today.</p>';
 }
+
+// ---- WhatsApp: vernacular reminder + scannable UPI QR + spoken voice note (Gemini TTS)
+const LANG_NAME = { hi: 'Hindi', or: 'Odia', en: 'English' };
 function renderWa() {
-  const name = (id) => erp.buyers.find((b) => b.id === id)?.name || id;
   $('#waPanel').innerHTML = erp.nudges.length ? erp.nudges.slice(0, 3).map((n) => `
-    <div class="wa"><div class="hdr"><span>WhatsApp → ${esc(name(n.buyer_id))} (${esc(n.language)})</span><span class="badge ${n.paid ? 'PAID' : n.delivery_status}">${n.paid ? 'PAID' : esc(n.delivery_status)}</span></div>
-      <div class="msg">${esc(n.text)}</div>
-      <div class="actions"><a href="${esc(n.wa_link)}" target="_blank" rel="noopener">Open in WhatsApp ↗</a>
-        <a href="${esc(n.upi_link)}">UPI intent ↗</a>
-        ${n.paid || n.delivery_status === 'CANCELLED' ? '' : `<button class="btn s" data-pay="${esc(n.message_id)}">Simulate buyer paid ${inr(n.amount)}</button>`}</div></div>`).join('')
-    : '<p class="empty">Payment reminders appear here when a UPI nudge is sent.</p>';
+    <div class="wa"><div class="hdr"><span>WhatsApp → ${esc(buyerName(n.buyer_id))} · ${LANG_NAME[n.language] || esc(n.language)}</span><span class="badge ${n.paid ? 'PAID' : n.delivery_status}">${n.paid ? 'PAID' : n.delivery_status === 'PREVIEW_READY' ? 'READY' : esc(n.delivery_status)}</span></div>
+      <div class="wa-body"><div class="msg">${esc(n.text.replace(/upi:\/\/\S+/, '[UPI link]'))}</div>
+        <a class="qr" href="${esc(n.upi_link)}" title="Scan or tap to pay ${inr(n.amount)} by UPI">${qrSvg(n.upi_link, { scale: 3 })}<small>Scan to pay ${inr(n.amount)}</small></a></div>
+      <div class="actions">
+        <button class="btn s" data-voice="${esc(n.message_id)}">▶ Play voice note (${LANG_NAME[n.language] || ''})</button>
+        <a class="btn s" href="${esc(n.wa_link)}" target="_blank" rel="noopener">Open in WhatsApp ↗</a>
+        ${n.paid || n.delivery_status === 'CANCELLED' ? '' : `<button class="btn s" data-pay="${esc(n.message_id)}">✓ Mark ${inr(n.amount)} received</button>`}</div></div>`).join('')
+    : '<p class="empty">Payment reminders appear here, in the buyer\'s own language, with a UPI QR code.</p>';
   const tx = erp.transactions.find((t) => t.kind === 'DISPATCH' && t.invoice);
-  if (!tx) { $('#gstPanel').innerHTML = ''; return; }
+  $('#gstPanel').innerHTML = tx ? invoiceHtml(tx) : '';
+}
+function invoiceHtml(tx) {
   const v = tx.invoice, it = v.items[0];
-  $('#gstPanel').innerHTML = `<div class="slip"><h3>TAX INVOICE · ${esc(v.seller.name)}</h3>
+  return `<div class="slip"><h3>TAX INVOICE · ${esc(v.seller.name)}</h3>
     <div class="r"><span>GSTIN ${esc(v.seller.gstin)}</span><span>${esc(v.invoiceNo)}</span></div>
     <div class="r"><span>Bill to: ${esc(v.buyer.name)}</span><span>${esc(v.date)}</span></div>
     <div class="r"><span>GSTIN ${esc(v.buyer.gstin || 'Unregistered')}</span><span>${v.dueDate ? 'Due ' + esc(v.dueDate) : ''}</span></div><hr/>
@@ -624,39 +643,58 @@ function renderWa() {
     <div class="r"><span>${it.quantity} ${esc(it.unit)} × ${inr(it.rateInclTax)}</span><span>${inr(v.total)}</span></div><hr/>
     <div class="r"><span>Taxable value</span><span>${inr(v.taxableValue)}</span></div>
     ${v.igst ? `<div class="r"><span>IGST ${it.gstRate}% (inter-state)</span><span>${inr(v.igst)}</span></div>`
-      : `<div class="r"><span>CGST ${it.gstRate / 2}%</span><span>${inr(v.cgst)}</span></div>
-    <div class="r"><span>SGST ${it.gstRate / 2}%</span><span>${inr(v.sgst)}</span></div>`}<hr/>
-    <div class="r"><b>Total (${esc(v.paymentMode)})</b><b>${inr(v.total)}</b></div>
-    <div class="r"><small>Place of supply ${esc(v.placeOfSupply)} · ${tx.status}</small></div></div>`;
+      : `<div class="r"><span>CGST ${it.gstRate / 2}%</span><span>${inr(v.cgst)}</span></div><div class="r"><span>SGST ${it.gstRate / 2}%</span><span>${inr(v.sgst)}</span></div>`}<hr/>
+    <div class="r"><b>Total (${v.paymentMode === 'credit' ? 'on khata' : esc(v.paymentMode)})</b><b>${inr(v.total)}</b></div>
+    <div class="r"><small>Place of supply ${esc(v.placeOfSupply)} · ${tx.status === 'REVERSED' ? 'CANCELLED' : 'computer-generated invoice'}</small></div></div>`;
 }
+
+// ---- Order being checked: live diff (50 → 20), split proposal, rate check
 const DRAFT_LABEL = { PENDING: 'Waiting for you', COMMITTED: 'Saved', DISCARDED: 'Cancelled', SUPERSEDED: 'Replaced' };
 const RISK_LABEL = { SAFE: 'Credit OK', RISK_WARNING: 'Credit risk', BLOCKED: 'No credit' };
 function renderDrafts() {
   const d = erp.drafts?.[0];
   if (!d) { $('#drafts').innerHTML = '<p class="empty">Nothing being checked right now.</p>'; return; }
+  const finalQty = d.committed_qty ?? d.quantity;
+  const fromQty = d.previous?.quantity ?? (d.committed_qty != null && d.committed_qty !== d.quantity ? d.quantity : null);
+  const qty = fromQty != null && fromQty !== finalQty
+    ? `<s class="was">${fromQty} ${esc(d.unit)}</s> → <mark class="now">${finalQty} ${esc(d.unit)}</mark>` : `${finalQty} ${esc(d.unit)}`;
+  const modeChange = d.previous && d.previous.payment_mode !== d.payment_mode ? `<s class="was">${esc(d.previous.payment_mode)}</s> → ` : '';
+  const sp = d.split_option;
   $('#drafts').innerHTML = `<div class="draft ${d.status}">
-    <div class="line"><b>${esc(d.buyer_name)} · ${d.quantity} ${esc(d.unit)} ${esc(short(d.sku_name))}</b><span class="badge ${d.status}">${DRAFT_LABEL[d.status] || d.status}</span></div>
-    <div class="line"><span>Order ${inr(d.order_value)} · ${d.payment_mode === 'credit' ? 'on khata' : esc(d.payment_mode)}</span><span>Stock ${d.available_stock} → ${d.stock_after_dispatch ?? 'not enough'}</span></div>
+    <div class="line"><b>${esc(d.buyer_name)} · ${qty} ${esc(short(d.sku_name))}</b><span class="badge ${d.status}">${DRAFT_LABEL[d.status] || d.status}</span></div>
+    <div class="line"><span>Order ${inr(d.order_value)} · ${modeChange}${d.payment_mode === 'credit' ? 'on khata' : esc(d.payment_mode)}</span><span>Stock ${d.available_stock} → ${d.stock_after_dispatch ?? 'not enough'}</span></div>
     <div class="line"><span>Due ${inr(d.current_due)} → ${inr(d.projected_due)} (limit ${inr(d.credit_limit)})</span><span class="badge ${d.risk_flag}">${RISK_LABEL[d.risk_flag] || d.risk_flag}</span></div>
-    ${d.suggested_upi_collection ? `<small>Suggested: ask for <b>${inr(d.suggested_upi_collection)}</b> by UPI first</small>` : ''}
+    ${d.price_check?.below_floor ? `<div class="line warn-line"><span>💸 Rate ${inr(d.price_check.quoted_rate)} is below the minimum ${inr(d.price_check.floor_rate)}</span><span class="badge WARNING">Confirm rate</span></div>` : ''}
+    ${sp?.credit_qty ? `<div class="split"><b>Smart split:</b> ${sp.credit_qty} ${esc(d.unit)} on khata (${inr(sp.credit_value)}) + ${sp.pay_now_qty} ${esc(d.unit)} paid now (${inr(sp.pay_now_value)})</div>` : ''}
+    ${d.suggested_upi_collection ? `<small>Or ask for <b>${inr(d.suggested_upi_collection)}</b> by UPI first</small>` : ''}
     ${d.risk_reasons?.length ? `<small class="tech">${esc(d.risk_reasons.join(' · '))}</small>` : ''}</div>`;
 }
+
+// ---- Brief: shareable owner digest + restock purchase order (approve by voice or button)
 function renderBrief(b) {
-  if (!b) return;
-  lastBrief = b;
-  $('#briefPanel').innerHTML = `<div class="card-head"><h2>Owner brief · ${esc(b.date)}</h2></div>
+  if (b) lastBrief = b;
+  b = lastBrief;
+  const pos = (erp?.purchaseOrders || []).slice(0, 3);
+  const poHtml = pos.length ? `<h2 class="sub-h">Restock orders</h2>${pos.map((o) => `<div class="po"><div class="line"><b>${esc(o.po_id)}</b><span class="badge OK">${esc(o.status)}</span></div>
+      <small>${o.items.map((i) => `${esc(short(i.sku_name))} × ${i.qty} ${esc(i.unit)}`).join(' · ')} · est. ${inr(o.total)}</small>
+      <div class="actions"><a class="btn s" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(o.message)}">Send to distributor on WhatsApp ↗</a></div></div>`).join('')}` : '';
+  if (!b) { $('#briefPanel').innerHTML = `<p class="empty">Say "Aaj ka total hisaab aur low-stock alert batao", or tap 5 · 📊 Owner brief.</p>${poHtml}`; return; }
+  const restock = b.restock_suggestions || [];
+  const digest = `BolLedger · ${b.date}\nSales ${inr(b.total_revenue)} (${b.dispatch_count} dispatches)\nCredit given ${inr(b.credit_extended)} · Collected ${inr(b.payments_collected)}\nReceivables ${inr(b.credit_exposure)} (overdue ${inr(b.overdue_receivables)})\nTop overdue: ${b.top_overdue_buyer ? `${b.top_overdue_buyer.name} ${inr(b.top_overdue_buyer.overdue_amount)}` : '—'}\nReorder: ${restock.map((r) => `${short(r.sku_name)} ${r.suggested_qty} ${r.unit}`).join(', ') || 'none'}`;
+  $('#briefPanel').innerHTML = `<div class="card-head"><h2>Today · ${esc(b.date)}</h2><a class="btn s" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(digest)}">Share digest ↗</a></div>
     <div class="kpis">
-      <div class="kpi"><span>Revenue</span><b>${inr(b.total_revenue)}</b><small>${b.dispatch_count} dispatches</small></div>
+      <div class="kpi"><span>Sales</span><b>${inr(b.total_revenue)}</b><small>${b.dispatch_count} dispatches</small></div>
       <div class="kpi"><span>Credit given</span><b>${inr(b.credit_extended)}</b><small>${b.risk_overrides} risk overrides</small></div>
-      <div class="kpi"><span>Collected</span><b>${inr(b.payments_collected)}</b><small>${b.upi_nudges_sent} UPI nudges · ${inr(b.upi_nudge_amount)}</small></div>
-      <div class="kpi"><span>Receivables</span><b>${inr(b.credit_exposure)}</b><small>${b.reversals} reversals</small></div>
+      <div class="kpi"><span>Collected</span><b>${inr(b.payments_collected)}</b><small>${b.upi_nudges_sent} UPI links · ${inr(b.upi_nudge_amount)}</small></div>
+      <div class="kpi"><span>To collect</span><b>${inr(b.credit_exposure)}</b><small>overdue ${inr(b.overdue_receivables)}</small></div>
     </div>
-    <p class="foot"><b>Top overdue:</b> ${b.top_overdue_buyer ? `${esc(b.top_overdue_buyer.name)} — ${inr(b.top_overdue_buyer.overdue_amount)} overdue, ${b.top_overdue_buyer.overdue_days} d` : '—'} · <b>Overdue total:</b> ${inr(b.overdue_receivables)} · <b>Advances:</b> ${inr(b.advances_held)}</p>
-    <p class="foot"><b>Blocked:</b> ${esc(b.blocked_buyers.join(', ') || '—')} · <b>Watch:</b> ${esc(b.warning_buyers.join(', ') || '—')}</p>
-    <p class="foot"><b>Reorder now:</b> ${b.low_stock_skus.map((k) => `${esc(k.name)} (${k.stock_qty} ${esc(k.unit)})`).join(', ') || 'none'}</p>`;
+    <p class="foot"><b>Top overdue:</b> ${b.top_overdue_buyer ? `${esc(b.top_overdue_buyer.name)}: ${inr(b.top_overdue_buyer.overdue_amount)}, ${b.top_overdue_buyer.overdue_days} days` : 'none'} · <b>No credit:</b> ${esc(b.blocked_buyers.join(', ') || 'none')}</p>
+    ${restock.length ? `<div class="restock"><h2 class="sub-h">Suggested restock</h2>${restock.map((r) => `<div class="line"><span>${esc(short(r.sku_name))}: ${r.stock_qty} left (reorder below ${r.reorder_threshold})</span><b>+${r.suggested_qty} ${esc(r.unit)} · ${inr(r.est_cost)}</b></div>`).join('')}
+      <div class="actions"><button class="btn primary s" id="approveRestock">✓ Approve restock order</button><small>or say "Haan, restock order place kar do"</small></div></div>` : '<p class="foot">Stock is healthy. Nothing to reorder.</p>'}
+    ${poHtml}`;
 }
 function render() {
-  renderKhata(); renderStock(); renderLedger(); renderWa(); renderDrafts();
+  renderKhata(); renderStock(); renderLedger(); renderWa(); renderDrafts(); renderBrief();
 }
 
 // ---------------------------------------------------------------- live state via SSE
@@ -668,10 +706,12 @@ es.addEventListener('state', (ev) => {
   if (first) {
     traceCards.clear(); $('#trace').innerHTML = ''; toolCount = 0;
     [...state.toolEvents].reverse().forEach((e) => traceFill(e, false)); // history: no entrance animation
+    if (state.brief) lastBrief = state.brief;
   }
   for (const c of changes) {
     if (c.reason === 'tool' && !first) traceFill(c.detail);
     if (c.reason === 'brief') { renderBrief(c.detail); }
+    if (c.reason === 'restock') toast(`🛒 Restock order ${c.detail.po_id} placed · est. ${inr(c.detail.total)}`);
     if (c.reason === 'nudge') toast(`WhatsApp UPI link ready for ${state.buyers.find((b) => b.id === c.detail.buyer_id)?.name}`);
     if (c.reason === 'dispatch' && c.detail.low_stock_alert) toast(`Low stock: ${c.detail.sku_name} → ${c.detail.remaining_stock} ${c.detail.unit}`, true);
     if (c.reason === 'reset') { traceCards.clear(); $('#trace').innerHTML = ''; toolCount = 0; $('#briefPanel').innerHTML = '<p class="empty">Brief cleared.</p>'; }
@@ -738,8 +778,94 @@ $('#manualForm').addEventListener('click', async (e) => {
   if (res.error) toast(`${res.status}: ${res.error}`, true);
 });
 document.addEventListener('click', async (e) => {
-  const id = e.target.dataset?.pay;
-  if (id) await fetch(`/api/nudges/${id}/pay`, { method: 'POST' });
+  const el = e.target.closest('[data-pay],[data-voice],[data-bill],#approveRestock');
+  if (!el) return;
+  if (el.dataset.pay) await fetch(`/api/nudges/${el.dataset.pay}/pay`, { method: 'POST' });
+  if (el.dataset.voice) playVoiceNote(el);
+  if (el.dataset.bill) openBill(el.dataset.bill);
+  if (el.id === 'approveRestock') { el.disabled = true; const r = await callTool('place_restock_order', {}); toast(r.po_id ? `Restock order ${r.po_id} placed` : r.error || 'Could not place order', !r.po_id); }
+});
+
+// ▶ vernacular voice note (Gemini TTS, generated on the server, cached)
+let voiceAudio = null;
+async function playVoiceNote(btn) {
+  if (voiceAudio && !voiceAudio.paused) { voiceAudio.pause(); return; }
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Preparing voice…';
+  try {
+    const r = await fetch(`/api/nudges/${btn.dataset.voice}/voice`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Voice note unavailable');
+    voiceAudio = new Audio(URL.createObjectURL(await r.blob()));
+    voiceAudio.onended = voiceAudio.onpause = () => { btn.textContent = label; };
+    await voiceAudio.play();
+    btn.textContent = '⏸ Stop';
+  } catch (err) { toast(err.message, true); btn.textContent = label; }
+  btn.disabled = false;
+}
+
+// 🧾 bill slip: view, print (thermal-width), share on WhatsApp
+function openBill(txId) {
+  const tx = erp.transactions.find((t) => t.tx_id === txId);
+  if (!tx?.invoice) return;
+  const v = tx.invoice;
+  $('#slipBody').innerHTML = invoiceHtml(tx);
+  $('#slipShare').href = `https://wa.me/${String(v.buyer.phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(`${v.seller.name}\nInvoice ${v.invoiceNo} · ${v.date}\n${v.items[0].quantity} ${v.items[0].unit} ${v.items[0].description}\nTotal ${inr(v.total)} (${v.paymentMode === 'credit' ? 'on khata, due ' + v.dueDate : v.paymentMode})`)}`;
+  $('#slipDialog').showModal();
+}
+$('#slipClose').addEventListener('click', () => $('#slipDialog').close());
+$('#slipPrint').addEventListener('click', () => {
+  const w = window.open('', '_blank', 'width=420,height=640');
+  if (!w) return toast('Allow pop-ups to print the bill.', true);
+  w.document.write(`<!doctype html><title>Bill</title><style>body{font:12px ui-monospace,Menlo,monospace;width:72mm;margin:6mm}h3{text-align:center;font-size:13px;margin:0 0 4px}.r{display:flex;justify-content:space-between;gap:8px}hr{border:0;border-top:1px dashed #000}</style>${$('#slipBody').innerHTML}`);
+  w.document.close(); w.focus(); w.print();
+});
+
+// 📷 kaccha slip photo / 🎥 live camera (~1 frame per second) into the same Gemini session
+async function toJpeg(source, maxSide = 1024, quality = 0.75) {
+  const w0 = source.videoWidth || source.naturalWidth || source.width, h0 = source.videoHeight || source.naturalHeight || source.height;
+  const k = Math.min(1, maxSide / Math.max(w0, h0));
+  const c = document.createElement('canvas'); c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', quality);
+}
+$('#slipFile').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    if (!(await openSession())) return;
+    await waitReady();
+    const img = new Image(); img.src = URL.createObjectURL(file); await img.decode();
+    const dataUrl = await toJpeg(img);
+    const text = $('#textInput').value.trim() || 'Is parchi (kaccha slip) ko padho aur hisaab khata mein chadha do.';
+    $('#textInput').value = '';
+    const b = bubble('user', text); userBubble = null; agentBubble = null;
+    const thumb = document.createElement('img'); thumb.src = dataUrl; thumb.className = 'thumb'; thumb.alt = 'Photo sent to BolLedger';
+    b.prepend(thumb);
+    speechEndAt = performance.now(); awaitingReply = true; turnAudioStarted = false; setOrb('thinking');
+    ws.send(JSON.stringify({ type: 'image', mode: 'photo', data: dataUrl.split(',')[1], text }));
+  } catch (err) { toast(err.message || 'Could not send the photo', true); }
+});
+let camStream = null, camTimer = null;
+async function stopCamera() {
+  clearInterval(camTimer); camTimer = null;
+  camStream?.getTracks().forEach((t) => t.stop()); camStream = null;
+  $('#camPreview').hidden = true; $('#camBtn').setAttribute('aria-pressed', 'false'); $('#camBtn').textContent = '🎥 Live camera';
+}
+$('#camBtn').addEventListener('click', async () => {
+  if (camStream) return stopCamera();
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 640 } } });
+    const v = $('#camPreview'); v.srcObject = camStream; v.hidden = false; await v.play();
+    $('#camBtn').setAttribute('aria-pressed', 'true'); $('#camBtn').textContent = '⏹ Stop camera';
+    if (!live) await startLive();
+    camTimer = setInterval(async () => {
+      if (!ready || !v.videoWidth) return;
+      const d = await toJpeg(v, 640, 0.6);
+      ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'image', mode: 'frame', data: d.split(',')[1] }));
+    }, 1000);
+    toast('Camera on: show the slip and speak.');
+  } catch (err) { toast(err.name === 'NotAllowedError' ? 'Camera permission denied.' : err.message, true); stopCamera(); }
 });
 $('#resetBtn').addEventListener('click', async () => {
   if (!confirm('Reset khata, stock and ledger to seed data?')) return;

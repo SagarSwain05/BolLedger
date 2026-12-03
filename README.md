@@ -70,6 +70,14 @@ The credit override was accepted only after the server verified that the merchan
 | **Acoustic meter** | Live mic level, noise floor, SNR and a voice-confidence estimate; a mandi-noise injector for demos. |
 | **Try-saying pills** | One tap sends a scripted turn (risky order, correction + UPI, Odia-English order, owner brief) into the live session, so a judge can test without speaking. |
 | **Cost & time saved** | Header pill: AI cost from real token usage, voice actions, cost per action vs. the manual baseline, time saved, and implied gross margin at ₹499/seat. |
+| **Show the slip (vision)** | Photo of a handwritten kaccha slip (image + text in one turn), or a live camera at ~1 fps (`realtimeInput.video`). Tested: a handwritten slip was read correctly (buyer, 6 bora basmati, 2 katta toor dal, udhaar), both lines posted, total ₹29,600. |
+| **Ignores side-talk** | `proactivity.proactiveAudio`, plus a prompt rule, plus a relay guard that drops spoken meta-replies ("No response needed") before they reach the speaker. Tested with "छोटू, पीछे वाला शटर खोल!": no tool call in any run. |
+| **Smart credit split** | When a credit order exceeds the remaining limit, `evaluate_credit_and_stock` returns `split_option` (e.g. 5 cartons on khata ₹4,600 + 45 paid now ₹41,400), and the agent offers it. |
+| **Margin guard** | A spoken rate below the SKU floor (`rate` argument) returns `PRICE_BELOW_FLOOR`. Committing needs `override_price`, verified the same way as credit overrides. |
+| **Live draft diff** | The order card shows ~~50 carton~~ → **20 carton** when the merchant corrects mid-sentence. |
+| **WhatsApp + UPI QR + voice note** | Reminder in the buyer's language, a scannable UPI QR (zero-dependency encoder in `public/qr.js`, verified by decoding with macOS CoreImage), and a Gemini-TTS voice note (`/api/nudges/:id/voice`). |
+| **Bill slip** | 🧾 on every ledger dispatch: view, print (thermal width) or share on WhatsApp. |
+| **Restock by voice** | The brief includes `restock_suggestions`; `place_restock_order` (voice or button) creates a purchase order with a ready-to-send distributor message. |
 | **Landing + onboarding** | `/` explains the product. `/start` is a demo sign-in: name, counter, reply language, talk mode, a **mic and noise check** that recommends push-to-talk when it's loud, and an optional own key. |
 
 ## Architecture
@@ -198,6 +206,8 @@ Key settings (see `.env.example` for all):
   - The corrected order was committed without asking again.
   - Turn latency was 1.1–2.1 s from end of speech, and Gemini cost about ₹0.34 per voice action.
 - **NON_BLOCKING tools:** an A/B test on `gemini-3.8-live` showed no latency gain, and the agent went silent after tool calls, so they stay off.
+- **Affective dialog:** `enableAffectiveDialog` is accepted in setup, but every session then fails with "session not found or expired" (both `gemini-3.8-live` and `gemini-4-live`, `v1beta` and `v1alpha`). It is off by default (`GEMINI_AFFECTIVE_DIALOG`). Tone adaptation (terse when rushed, firm on credit risk) is done in the system prompt.
+- **Proactive audio:** on (`GEMINI_PROACTIVE_AUDIO`). Off-target speech never caused an action in testing. The model occasionally still emits a short reply; the relay holds the first ≤300 ms of each turn and drops it if it is a meta-reply, so it doesn't reach the merchant.
 
 ## Measured results
 
