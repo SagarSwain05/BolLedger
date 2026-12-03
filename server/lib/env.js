@@ -1,0 +1,49 @@
+// Tiny .env loader (replaces the `dotenv` dependency).
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const envFile = path.join(ROOT, '.env');
+if (existsSync(envFile)) {
+  for (const raw of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+    if (!(key in process.env)) process.env[key] = val;
+  }
+}
+
+const bool = (v, d) => (v == null || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
+
+export const config = {
+  port: Number(process.env.PORT || 8080),
+  // One or more keys (comma-separated in GEMINI_API_KEYS) — sessions round-robin and fail over on quota/auth errors.
+  geminiApiKeys: [...new Set((process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || '').split(',').map((k) => k.trim()).filter(Boolean))],
+  get geminiApiKey() { return this.geminiApiKeys[0] || ''; },
+  liveModel: process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live',
+  voice: process.env.GEMINI_VOICE || 'Aoede',
+  nonBlockingTools: bool(process.env.GEMINI_NON_BLOCKING_TOOLS, false),
+  vadSilenceMs: Number(process.env.GEMINI_VAD_SILENCE_MS || 650),
+  // Overridable so tests can point the relay at a mock Gemini server.
+  liveUrl: process.env.GEMINI_LIVE_URL ||
+    'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+  dbPath: process.env.BOLLEDGER_DB || path.join(ROOT, 'data', 'bolledger.db'),
+  merchant: {
+    name: process.env.MERCHANT_NAME || 'Shree Balaji Wholesale',
+    vpa: process.env.MERCHANT_UPI_VPA || 'bolledger.demo@okaxis',
+    gstin: process.env.MERCHANT_GSTIN || '21ABCDE1234F1Z5',
+    stateCode: '21', // Odisha
+  },
+  whatsappWebhook: process.env.WHATSAPP_WEBHOOK_URL || '',
+  risk: {
+    overdueDaysWarning: 30,
+    overdueDaysBlocked: 60,
+    utilizationWarning: 0.85,
+  },
+};

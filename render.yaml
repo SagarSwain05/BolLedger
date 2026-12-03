@@ -1,0 +1,29 @@
+# Render Blueprint — free web service with health check (auto-restart on failure).
+services:
+  - type: web
+    name: bolledger
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: GEMINI_LIVE_MODEL
+        value: gemini-3.8-live
+      - key: GEMINI_VOICE
+        value: Aoede
+      - key: GEMINI_VAD_SILENCE_MS
+        value: "650"
+      - key: KEEP_ALIVE
+        value: "true"
+      - key: BOLLEDGER_DB
+        value: /tmp/bolledger.db
+      - key: GEMINI_API_KEYS
+        sync: false # set in dashboard (comma-separated)
+      - key: ADMIN_TOKEN
+        generateValue: true

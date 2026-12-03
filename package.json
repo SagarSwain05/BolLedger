@@ -1,0 +1,14 @@
+{
+  "name": "bolledger",
+  "version": "1.0.0",
+  "description": "BolLedger — vernacular voice operations & working-capital co-pilot for Indian MSMEs (Gemini Live API). Zero npm dependencies.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test test/*.test.js",
+    "reset": "node server/erp/resetDb.js"
+  }
+}

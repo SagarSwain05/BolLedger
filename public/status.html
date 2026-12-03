@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BolLedger Server Status</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .wrap { max-width: 980px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .kpi b { font-size: 22px; }
+    .state { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 800; }
+    .big-dot { width: 14px; height: 14px; border-radius: 50%; background: #94a3b8; }
+    .up .big-dot { background: var(--safe); box-shadow: 0 0 0 5px var(--safe-bg); }
+    .down .big-dot { background: var(--danger); box-shadow: 0 0 0 5px var(--danger-bg); }
+    .warn .big-dot { background: #f59e0b; box-shadow: 0 0 0 5px var(--warn-bg); }
+    .restart { display: flex; gap: 8px; flex-wrap: wrap; }
+    .restart input { flex: 1; min-width: 180px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); font: inherit; }
+    .btn.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; margin: 0; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="/favicon.svg" alt="" width="30" height="30" /><div><h1>Server status</h1><p>BolLedger · auto-refresh every 5 s</p></div></div>
+    <div class="top-metrics"><a class="btn" href="/">← Command Center</a><button class="btn" id="refreshGemini">Re-check Gemini</button></div>
+  </header>
+  <main class="wrap">
+    <div class="card"><div class="state" id="state"><i class="big-dot"></i><span>Checking…</span></div><p class="foot" id="sub"></p></div>
+    <div class="cards">
+      <div class="card kpi"><span>Uptime</span><b id="uptime">—</b><small id="started"></small></div>
+      <div class="card kpi"><span>Gemini</span><b id="gemini">—</b><small id="geminiDetail"></small></div>
+      <div class="card kpi"><span>Live sessions</span><b id="sessions">—</b><small id="sessionDetail"></small></div>
+      <div class="card kpi"><span>Memory (RSS)</span><b id="mem">—</b><small id="node"></small></div>
+      <div class="card kpi"><span>Ledger</span><b id="tx">—</b><small id="dbDetail"></small></div>
+      <div class="card kpi"><span>Turn latency</span><b id="lat">—</b><small id="latDetail"></small></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Restart server</h2><small id="restartNote"></small></div>
+      <form class="restart" id="restartForm">
+        <input id="token" type="password" placeholder="Admin token (ADMIN_TOKEN)" autocomplete="current-password" />
+        <button class="btn danger">Restart now</button>
+      </form>
+      <p class="foot">The process exits cleanly and the host restarts it. Live voice sessions are told to reconnect. On the free tier, in-memory state resets and the SQLite data reseeds after a redeploy.</p>
+    </div>
+    <div class="card"><div class="card-head"><h2>Gemini keys</h2></div><pre id="keys">—</pre></div>
+    <div class="card"><div class="card-head"><h2>Recent errors</h2></div><pre id="errors">none</pre></div>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const fmt = (s) => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + (h ? h + 'h ' : '') + m + 'm ' + (s % 60) + 's'; };
+    function toast(m, err) { const t = $('#toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; setTimeout(() => (t.hidden = true), 4000); }
+    let failures = 0;
+    async function load(refresh) {
+      try {
+        const s = await fetch('/api/status' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' }).then((r) => r.json());
+        failures = 0;
+        const healthy = s.gemini.ok !== false;
+        $('#state').className = 'state ' + (healthy ? 'up' : 'warn');
+        $('#state span').textContent = healthy ? 'Operational' : 'Degraded: Gemini unreachable';
+        $('#sub').textContent = `version ${s.version} · keep-alive ${s.keepAlive} · checked ${new Date().toLocaleTimeString()}`;
+        $('#uptime').textContent = fmt(s.uptimeSec);
+        $('#started').textContent = 'since ' + new Date(s.startedAt).toLocaleString();
+        $('#gemini').textContent = s.gemini.ok == null ? 'checking' : s.gemini.ok ? 'reachable' : 'down';
+        $('#geminiDetail').textContent = `${s.gemini.model} · ${s.gemini.detail}`;
+        $('#sessions').textContent = s.live.activeSessions;
+        $('#sessionDetail').textContent = s.live.sessions.map((x) => `${x.id} ${x.ready ? 'ready' : 'idle'} ${x.ageSec}s`).join(' · ') || 'none';
+        $('#mem').textContent = s.memoryMb.rss + ' MB';
+        $('#node').textContent = `Node ${s.node} · load ${s.host.loadavg[0]}`;
+        $('#tx').textContent = s.db.transactions + ' tx';
+        $('#dbDetail').textContent = `${s.db.tool_calls} tool calls · ${s.db.nudges} nudges`;
+        $('#lat').textContent = s.db.latency.count ? s.db.latency.p50 + ' ms' : '—';
+        $('#latDetail').textContent = s.db.latency.count ? `p90 ${s.db.latency.p90} ms · n=${s.db.latency.count}` : 'no voice turns yet';
+        $('#keys').textContent = (s.gemini.keys || []).map((k) => `${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}`).join('\n') || s.gemini.detail;
+        $('#errors').textContent = s.recentErrors.map((e) => `${e.ts}  [${e.where}]  ${e.message}`).join('\n') || 'none';
+        $('#restartNote').textContent = s.restartEnabled ? '' : 'disabled: ADMIN_TOKEN not set';
+      } catch {
+        failures++;
+        $('#state').className = 'state down';
+        $('#state span').textContent = failures > 1 ? 'Down or restarting…' : 'Unreachable, retrying…';
+      }
+    }
+    $('#refreshGemini').onclick = () => load(true);
+    $('#restartForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (!confirm('Restart the BolLedger server now?')) return;
+      const r = await fetch('/api/admin/restart', { method: 'POST', headers: { 'x-admin-token': $('#token').value } });
+      const j = await r.json().catch(() => ({}));
+      toast(j.message || j.error || r.status, !r.ok);
+    };
+    load(true); setInterval(() => load(false), 5000);
+  </script>
+</body>
+</html>
