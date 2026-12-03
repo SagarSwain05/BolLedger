@@ -9,7 +9,7 @@ WhatsApp UPI payment link in the buyer's language.
 
 > Track 4, Open Innovation: Real-World Voice AI with Google Gemini
 
-**Live app:** _see "Deployment" below_ · **Server status:** `/status.html`
+**Live app:** https://bolledger-app.onrender.com · **Server status:** https://bolledger-app.onrender.com/status.html
 
 ---
 
@@ -164,6 +164,9 @@ npm run reset   # restore seed data
 The repo includes a `render.yaml` blueprint: a free web service in Singapore running Node 24, with health check `/healthz`
 and auto-deploy on push to `main`.
 
+> **Region matters:** the Gemini API rejects requests from Render's **Singapore** region ("User location is not
+> supported"). Use **Frankfurt** (as in `render.yaml`), Oregon, Ohio or Virginia. `/status.html` shows the exact per-key error if this happens.
+
 1. In Render, choose **New → Blueprint** and select this repo (or create a Web Service: build `npm install`, start `npm start`).
 2. Set the secret `GEMINI_API_KEYS`. `ADMIN_TOKEN` is generated automatically; copy it from the dashboard.
 3. Open `https://<service>.onrender.com`. Render gives you HTTPS, which browsers require for microphone access.
@@ -203,9 +206,9 @@ Real `gemini-3.8-live` runs through this codebase (typed turns, so the timing ex
 | Correction + dispatch + UPI | `commit_khata_dispatch` ∥ `send_whatsapp_upi_nudge` | 5 ms / 2 ms | 1.51 s |
 | Owner brief | `get_daily_executive_brief` | 24 ms | 1.33 s |
 
-`gemini-4-live` was ~0.3 s faster (0.99–1.28 s) but once rounded a tool figure (₹48,500 → "₹49,000"), so
-`gemini-3.8-live` is the default for numeric grounding. For voice turns the on-screen latency also includes
-`GEMINI_VAD_SILENCE_MS`.
+`gemini-4-live` was ~0.3 s faster (0.99–1.28 s) and equally grounded; switch with `GEMINI_LIVE_MODEL=gemini-4-live`.
+The deployed instance (Render Frankfurt) measured 1.36–1.77 s for the same turns. For voice turns the on-screen
+latency also includes `GEMINI_VAD_SILENCE_MS`.
 
 ## Commercial viability
 

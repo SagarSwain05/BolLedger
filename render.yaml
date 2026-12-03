@@ -1,10 +1,10 @@
 # Render Blueprint — free web service with health check (auto-restart on failure).
 services:
   - type: web
-    name: bolledger
+    name: bolledger-app
     runtime: node
     plan: free
-    region: singapore
+    region: frankfurt  # Gemini API blocks Render's Singapore egress
     branch: main
     buildCommand: npm install --omit=dev
     startCommand: npm start
