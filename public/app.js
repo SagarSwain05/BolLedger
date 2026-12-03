@@ -194,7 +194,7 @@ function flashBarge() {
 
 function recordLatency(ms) {
   ms = Math.round(ms);
-  $('#latValue').textContent = `${ms} ms`;
+  $('#latValue').textContent = ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`;
   $('#tLat').textContent = `${ms} ms`;
   const b = $('#latBadge');
   b.classList.toggle('slow', ms > 2500);
@@ -369,6 +369,14 @@ function pttUp() {
   setOrb('thinking'); audio.cue('heard');
 }
 $('#endBtn').addEventListener('click', () => stopLive('Shift ended'));
+// Simple view by default; "Show technical details" (More menu) reveals meters, telemetry, JSON and the console.
+function setTech(on) { document.body.classList.toggle('simple', !on); $('#techToggle').checked = on; }
+setTech(!!profile.tech);
+$('#techToggle').addEventListener('change', (e) => { setTech(e.target.checked); saveProfile({ tech: e.target.checked }); });
+const menu = $('#moreMenu');
+document.addEventListener('click', (e) => { if (menu.open && !menu.contains(e.target)) menu.open = false; });
+menu.querySelectorAll('button, a').forEach((el) => el.addEventListener('click', () => (menu.open = false)));
+
 // Kiosk / testing: /app?autostart starts the shift on load (e.g. a mounted counter tablet).
 if (new URLSearchParams(location.search).has('autostart')) startLive();
 
@@ -464,28 +472,64 @@ function renderValue() {
 $('#valueBtn').addEventListener('click', () => { $('#valueDialog').showModal(); renderValue(); });
 $('#valueClose').addEventListener('click', () => $('#valueDialog').close());
 
-// ---------------------------------------------------------------- tool trace (Zone 2)
+// ---------------------------------------------------------------- activity feed (Zone 2)
+// Plain-language summary first (for the merchant); tool name, status, timing and JSON in "Details" (technical view).
 const TOOL_LABEL = {
-  evaluate_credit_and_stock: 'Credit + stock check', commit_khata_dispatch: 'Atomic dispatch + khata',
-  send_whatsapp_upi_nudge: 'WhatsApp UPI nudge', get_daily_executive_brief: 'Daily owner brief',
-  record_payment: 'Payment received', reverse_dispatch: 'Reverse dispatch', get_buyer_khata: 'Khata lookup', get_stock: 'Stock lookup',
+  evaluate_credit_and_stock: 'Credit + stock check', commit_khata_dispatch: 'Dispatch + khata entry',
+  send_whatsapp_upi_nudge: 'WhatsApp payment link', get_daily_executive_brief: 'Daily summary',
+  record_payment: 'Payment received', reverse_dispatch: 'Undo dispatch', get_buyer_khata: 'Khata lookup', get_stock: 'Stock lookup',
+};
+const RUNNING = {
+  evaluate_credit_and_stock: 'Checking stock and credit…', commit_khata_dispatch: 'Writing it in the khata…',
+  send_whatsapp_upi_nudge: 'Preparing the WhatsApp link…', get_daily_executive_brief: 'Preparing today\'s summary…',
+  record_payment: 'Recording the payment…', reverse_dispatch: 'Undoing the entry…', get_buyer_khata: 'Opening the khata…', get_stock: 'Checking stock…',
 };
 function toneOf(status) {
   if (['OK', 'COMMITTED', 'SENT', 'RECORDED', 'REVERSED'].includes(status)) return 'ok';
   if (['RISK_WARNING', 'REQUIRES_CONFIRMATION', 'CONFIRMATION_NOT_HEARD', 'EVALUATE_FIRST', 'AMBIGUOUS_BUYER', 'AMBIGUOUS_SKU', 'FRACTIONAL_QUANTITY'].includes(status)) return 'warn';
   return 'bad';
 }
+const short = (sku) => String(sku || '').split(' (')[0];
+/** One sentence a merchant understands, built only from the tool's own result. */
+function summarize(name, status, r, a) {
+  const q = `${r.quantity ?? a.quantity ?? ''} ${r.unit ?? a.unit ?? ''}`.trim();
+  switch (status) {
+    case 'BUYER_NOT_FOUND': return `❓ Couldn't find a buyer called "${a.buyer_name ?? a.buyer_id}"`;
+    case 'SKU_NOT_FOUND': return `❓ Couldn't find a product called "${a.sku_query ?? a.sku_id}"`;
+    case 'AMBIGUOUS_BUYER': case 'AMBIGUOUS_SKU': return `❓ More than one match: ${(r.candidates || []).join(', ')}. Asked which one.`;
+    case 'INSUFFICIENT_STOCK': return `📦 Not enough stock: only ${r.available_stock} available`;
+    case 'CREDIT_BLOCKED': return `⛔ No credit for this buyer: ₹${Number(r.current_due || 0).toLocaleString('en-IN')} due, ${r.overdue_days ?? '?'} days overdue. Cash or UPI only.`;
+    case 'REQUIRES_CONFIRMATION': case 'CONFIRMATION_NOT_HEARD': case 'EVALUATE_FIRST': return '✋ Waiting for you to confirm before giving credit';
+    case 'UNIT_MISMATCH': case 'FRACTIONAL_QUANTITY': case 'INVALID_QUANTITY': case 'INVALID_AMOUNT': return `❓ ${r.error}`;
+    default:
+  }
+  switch (name) {
+    case 'evaluate_credit_and_stock':
+      if (status === 'RISK_WARNING') return `⚠️ Credit risk: ${r.buyer_name} owes ${inr(r.current_due)}, ${r.overdue_days} days overdue (limit ${inr(r.credit_limit)}). Asked you before sending ${q} ${short(r.sku_name)}.`;
+      if (status === 'BLOCKED') return `⛔ ${r.buyer_name} is blocked for credit: ${inr(r.current_due)} due, ${r.overdue_days} days overdue`;
+      return `✅ ${q} ${short(r.sku_name)} for ${r.buyer_name}: in stock (${r.available_stock}), credit OK · ${inr(r.order_value)}`;
+    case 'commit_khata_dispatch':
+      if (r.duplicate) return '↩️ Already recorded. Not entered twice.';
+      return `🚚 Sent ${q} ${short(r.sku_name)} to ${r.buyer_name} · ${inr(r.order_value)} ${r.payment_mode === 'credit' ? `on khata (due ${r.due_date})` : `paid by ${r.payment_mode}`} · stock now ${r.remaining_stock}${r.low_stock_alert ? ' ⚠️ low' : ''}`;
+    case 'send_whatsapp_upi_nudge': return `💬 WhatsApp payment link for ${inr(r.amount)} sent to ${r.buyer_name}`;
+    case 'record_payment': return `💰 ${inr(r.amount)} received from ${r.buyer_name} · due now ${inr(r.updated_due)}${r.kept_as_advance ? ` · ${inr(r.kept_as_advance)} kept as advance` : ''}`;
+    case 'reverse_dispatch': return `↶ Undone: ${r.quantity_restored} ${short(r.sku_name)} back in stock for ${r.buyer_name}`;
+    case 'get_daily_executive_brief': return `📊 Today's summary: sales ${inr(r.total_revenue)}, credit given ${inr(r.credit_extended)}, collected ${inr(r.payments_collected)}`;
+    case 'get_buyer_khata': return `📒 ${r.buyer_name}: ${inr(r.current_due)} due${r.overdue_days ? `, ${r.overdue_days} days overdue` : ''}`;
+    case 'get_stock': return `📦 Stock checked${r.low_stock_skus?.length ? ` · low: ${r.low_stock_skus.map((x) => x.split(' (')[0]).join(', ')}` : ''}`;
+    default: return r.error ? `❓ ${r.error}` : `${TOOL_LABEL[name] || name}: ${status}`;
+  }
+}
 function traceStart(id, name, args) {
   const el = document.createElement('li');
   el.className = 'tcard pending enter';
-  el.innerHTML = `<header><code class="fn">${esc(name)}()</code><span class="meta"><span class="src">voice</span><span class="badge info">running…</span></span></header>
-    <small>${esc(TOOL_LABEL[name] || '')}</small><pre>${esc(JSON.stringify(args, null, 1))}</pre>`;
+  el.innerHTML = `<p class="sum">⏳ ${esc(RUNNING[name] || 'Working…')}</p><div class="tech"><code class="fn">${esc(name)}()</code></div>`;
   $('#trace').prepend(el);
   traceCards.set(id, el);
 }
 function traceFill(ev, fresh = true) {
   let el = ev.call_id ?? ev.callId ? traceCards.get(ev.call_id ?? ev.callId) : null;
-  const name = ev.tool_name ?? ev.toolName, args = ev.args, res = ev.result || {};
+  const name = ev.tool_name ?? ev.toolName, args = ev.args || {}, res = ev.result || {};
   const ms = ev.execution_ms ?? ev.executionMs, sid = ev.session_id ?? ev.sessionId;
   const status = ev.status || res.status || 'OK';
   if (!el) {
@@ -496,26 +540,29 @@ function traceFill(ev, fresh = true) {
   const tone = toneOf(status);
   if (el.classList.contains('cancelled')) return;
   el.className = `tcard ${tone}${fresh ? ' enter' : ''}`;
-  const src = sid && String(sid).startsWith('SES') ? 'voice' : sid === 'UPI-WEBHOOK' ? 'upi webhook' : 'console';
+  const src = sid && String(sid).startsWith('SES') ? '🎙 voice' : sid === 'UPI-WEBHOOK' ? 'UPI' : 'console';
   pingZone('zone2');
-  const g = ev.guardrail ? `<div class="guard ${tone === 'bad' ? 'bad' : tone === 'ok' ? 'ok' : ''}">⚠️ ${esc(ev.guardrail)}</div>` : '';
-  el.innerHTML = `<header><code class="fn">${esc(name)}()</code><span class="meta"><span class="src">${src}</span><span class="badge ${esc(status)}">${esc(status)}</span><span class="ms">${ms ?? '—'} ms</span></span></header>
-    <small>${esc(TOOL_LABEL[name] || '')}</small>
-    <pre>${esc(JSON.stringify(args, null, 1))}</pre>${g}
-    <details><summary>Result returned to Gemini</summary><pre>${esc(JSON.stringify(res, null, 1))}</pre></details>`;
+  const verified = !/Override verified/.test(ev.guardrail || '') ? ''
+    : /\(console\)/.test(ev.guardrail) ? '<p class="verified">🛡 Credit given by a manual override. Recorded in the audit log.</p>'
+    : '<p class="verified">🛡 You confirmed after hearing the credit warning. Recorded in the audit log.</p>';
+  el.innerHTML = `<p class="sum">${esc(summarize(name, status, res, args))}</p>${verified}
+    <div class="meta-line"><span>${src}</span><span>${new Date(ev.ts || Date.now()).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+      <span class="tech"><code class="fn">${esc(name)}()</code> <span class="badge ${esc(status)}">${esc(status)}</span> ${ms ?? '—'} ms</span></span></div>
+    <details class="tech"><summary>Details</summary>
+      ${ev.guardrail ? `<div class="guard ${tone === 'bad' ? 'bad' : tone === 'ok' ? 'ok' : ''}">${esc(ev.guardrail)}</div>` : ''}
+      <pre>${esc(JSON.stringify(args, null, 1))}</pre><pre>${esc(JSON.stringify(res, null, 1))}</pre></details>`;
   toolCount++;
   $('#tTools').textContent = `${toolCount} calls · last ${ms ?? '—'} ms`;
-  $('#traceCount').textContent = `${toolCount} calls`;
+  $('#traceCount').textContent = `${toolCount} actions`;
 }
 function traceCancelled(id, rolledBack) {
   const el = traceCards.get(id);
   if (!el) return;
   el.className = 'tcard cancelled';
-  el.querySelector('.meta').innerHTML = '<span class="badge CANCELLED">CANCELLED · barge-in</span>';
-  const note = document.createElement('div');
-  note.className = 'guard bad';
-  note.textContent = rolledBack?.length ? `Rolled back: ${rolledBack.map((r) => r.reversal_tx_id || r.message_id).join(', ')}` : 'Cancelled before any mutation';
-  el.append(note);
+  const note = document.createElement('p');
+  note.className = 'sum';
+  note.textContent = rolledBack?.length ? '✋ You interrupted, so this was undone automatically.' : '✋ You interrupted, so this was cancelled before anything changed.';
+  el.prepend(note);
 }
 
 // ---------------------------------------------------------------- ERP rendering (Zone 3)
@@ -582,15 +629,17 @@ function renderWa() {
     <div class="r"><b>Total (${esc(v.paymentMode)})</b><b>${inr(v.total)}</b></div>
     <div class="r"><small>Place of supply ${esc(v.placeOfSupply)} · ${tx.status}</small></div></div>`;
 }
+const DRAFT_LABEL = { PENDING: 'Waiting for you', COMMITTED: 'Saved', DISCARDED: 'Cancelled', SUPERSEDED: 'Replaced' };
+const RISK_LABEL = { SAFE: 'Credit OK', RISK_WARNING: 'Credit risk', BLOCKED: 'No credit' };
 function renderDrafts() {
   const d = erp.drafts?.[0];
-  if (!d) { $('#drafts').innerHTML = '<p class="empty">No pending order.</p>'; return; }
+  if (!d) { $('#drafts').innerHTML = '<p class="empty">Nothing being checked right now.</p>'; return; }
   $('#drafts').innerHTML = `<div class="draft ${d.status}">
-    <div class="line"><b>${esc(d.buyer_name)} · ${d.quantity} ${esc(d.unit)} ${esc(d.sku_name)}</b><span class="badge ${d.status}">${d.status}</span></div>
-    <div class="line"><span>Order value ${inr(d.order_value)} · ${esc(d.payment_mode)}</span><span>Stock ${d.available_stock} → ${d.stock_after_dispatch ?? '✗'}</span></div>
-    <div class="line"><span>Due ${inr(d.current_due)} → ${inr(d.projected_due)} of ${inr(d.credit_limit)}</span><span class="badge ${d.risk_flag}">${d.risk_flag}</span></div>
-    ${d.risk_reasons?.length ? `<small>${esc(d.risk_reasons.join(' · '))}</small>` : ''}
-    ${d.suggested_upi_collection ? `<small>Suggested UPI collection: <b>${inr(d.suggested_upi_collection)}</b></small>` : ''}</div>`;
+    <div class="line"><b>${esc(d.buyer_name)} · ${d.quantity} ${esc(d.unit)} ${esc(short(d.sku_name))}</b><span class="badge ${d.status}">${DRAFT_LABEL[d.status] || d.status}</span></div>
+    <div class="line"><span>Order ${inr(d.order_value)} · ${d.payment_mode === 'credit' ? 'on khata' : esc(d.payment_mode)}</span><span>Stock ${d.available_stock} → ${d.stock_after_dispatch ?? 'not enough'}</span></div>
+    <div class="line"><span>Due ${inr(d.current_due)} → ${inr(d.projected_due)} (limit ${inr(d.credit_limit)})</span><span class="badge ${d.risk_flag}">${RISK_LABEL[d.risk_flag] || d.risk_flag}</span></div>
+    ${d.suggested_upi_collection ? `<small>Suggested: ask for <b>${inr(d.suggested_upi_collection)}</b> by UPI first</small>` : ''}
+    ${d.risk_reasons?.length ? `<small class="tech">${esc(d.risk_reasons.join(' · '))}</small>` : ''}</div>`;
 }
 function renderBrief(b) {
   if (!b) return;
@@ -629,7 +678,7 @@ es.addEventListener('state', (ev) => {
   }
   const lat = state.latency;
   if (changes.some((c) => ['dispatch', 'payment', 'reversal', 'nudge', 'brief', 'cancellation'].includes(c.reason))) pingZone('zone3');
-  if (lat?.count) $('#latStats').textContent = `p50 ${lat.p50} · p90 ${lat.p90} ms · n=${lat.count}`;
+  if (lat?.count) $('#latStats').textContent = ` · typical ${(lat.p50 / 1000).toFixed(1)} s`;
   render();
   renderValue();
 });

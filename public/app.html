@@ -8,7 +8,7 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="app">
+<body class="app simple">
   <header class="topbar">
     <a class="brand" href="/" title="About BolLedger">
       <img src="/favicon.svg" alt="" width="30" height="30" />
@@ -18,24 +18,29 @@
       </div>
     </a>
     <div class="top-metrics">
-      <div class="lat-badge" id="latBadge" title="End of your speech → first audio byte from Gemini (includes the VAD silence window)">
-        <span class="bolt">⚡</span><span id="latValue">— ms</span>
-        <small id="latStats">p50 — · p90 —</small>
-      </div>
+      <span class="lat-pill" id="latBadge" title="How fast BolLedger answered: end of your speech → first word back">⚡ Reply <b id="latValue">—</b><small id="latStats"></small></span>
       <span class="pill" id="connPill"><i class="dot"></i><span id="connText">Offline</span></span>
-      <label class="pill select-pill" title="Reply language">🗣
+      <label class="pill select-pill" title="Language BolLedger replies in">🗣
         <select id="langSelect" aria-label="Reply language">
-          <option value="auto">Auto (mirror me)</option>
+          <option value="auto">My language</option>
           <option value="hinglish">Hinglish</option>
           <option value="odia-en">Odia-English</option>
           <option value="hindi">Hindi</option>
           <option value="english">English</option>
         </select>
       </label>
-      <button class="pill pill-btn" id="valueBtn" aria-haspopup="dialog" title="AI cost vs manual process">₹ <span id="valueText">Cost &amp; time saved</span></button>
-      <button class="pill pill-btn" id="keyBtn" title="Use your own Gemini API key">🔑 <span id="keyMode">Key</span></button>
-      <a class="pill pill-btn" href="/status" title="Server health and restart">Status</a>
-      <button class="pill pill-btn" id="resetBtn" title="Restore the demo ledger">↺</button>
+      <button class="pill pill-btn" id="keyBtn" title="Gemini key">🔑 <span id="keyMode">Key</span></button>
+      <details class="menu" id="moreMenu">
+        <summary class="pill pill-btn" aria-label="More options">⋯ More</summary>
+        <div class="menu-pop" role="menu">
+          <button type="button" id="valueBtn" role="menuitem">₹ <span id="valueText">Cost &amp; time saved</span></button>
+          <label role="menuitemcheckbox"><input type="checkbox" id="techToggle" /> Show technical details</label>
+          <a href="/start" role="menuitem">⚙️ Set up my counter</a>
+          <a href="/status" role="menuitem">🩺 Server status &amp; restart</a>
+          <button type="button" id="resetBtn" role="menuitem">↺ Reset demo data</button>
+          <a href="/" role="menuitem">ℹ️ About BolLedger</a>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -59,13 +64,13 @@
         <p class="mic-hint" id="micHint">Speak Hinglish, Odia-English or Hindi · interrupt any time</p>
       </div>
 
-      <div class="card meter-card" aria-label="Acoustic meter">
+      <div class="card meter-card" aria-label="Microphone level">
         <div class="meter-row">
-          <span class="meter-label">Mic</span>
+          <span class="meter-label">Mic level</span>
           <div class="meter" aria-hidden="true"><i id="meterFill"></i><b id="floorMark"></b></div>
           <span class="meter-val" id="dbVal">— dB</span>
         </div>
-        <div class="meter-stats">
+        <div class="meter-stats tech">
           <span><b id="snrVal">—</b> SNR</span>
           <span><b id="confVal">—</b> voice confidence</span>
           <span><b id="bargeCount">0</b> barge-ins</span>
@@ -79,7 +84,7 @@
         </details>
       </div>
 
-      <div class="pills" id="telemetry">
+      <div class="pills tech" id="telemetry">
         <span class="tpill"><b>Turn latency</b><span id="tLat">—</span></span>
         <span class="tpill"><b>Barge-in stop</b><span id="tBarge">—</span></span>
         <span class="tpill"><b>Language heard</b><span id="tLang">—</span></span>
@@ -112,14 +117,14 @@
     <!-- ZONE 2: Reasoning -->
     <section class="col zone2" aria-label="Gemini reasoning and tool-call trace">
       <div class="card">
-        <div class="card-head"><h2>Draft order</h2><small>committed only after the guardrail passes</small></div>
+        <div class="card-head"><h2>Order being checked</h2><small>saved only after the credit check passes</small></div>
         <div id="drafts"><p class="empty">No pending order.</p></div>
       </div>
       <div class="card trace-card">
-        <div class="card-head"><h2>Gemini tool calls</h2><small id="traceCount"></small></div>
+        <div class="card-head"><h2>What BolLedger did</h2><small id="traceCount"></small></div>
         <ol id="trace" class="trace"></ol>
       </div>
-      <details class="card offline">
+      <details class="card offline tech">
         <summary>Offline console: run the tools without voice</summary>
         <div class="scenario">
           <button class="btn s" data-scn="eval">① Evaluate: Gupta · 50 peti sarso tel · udhaar</button>

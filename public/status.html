@@ -52,39 +52,48 @@
     const fmt = (s) => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + (h ? h + 'h ' : '') + m + 'm ' + (s % 60) + 's'; };
     function toast(m, err) { const t = $('#toast'); t.textContent = m; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false; setTimeout(() => (t.hidden = true), 4000); }
     let failures = 0;
+    // Reachability is decided ONLY by the network request; a rendering problem never shows "unreachable".
     async function load(refresh) {
+      let s;
       try {
-        const s = await fetch('/api/status' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' }).then((r) => r.json());
-        failures = 0;
-        const healthy = s.gemini.ok !== false;
-        $('#state').className = 'state ' + (healthy ? 'up' : 'warn');
-        $('#state span').textContent = healthy ? 'Operational' : 'Degraded: Gemini unreachable';
-        $('#sub').textContent = `version ${s.version} · keep-alive ${s.keepAlive} · checked ${new Date().toLocaleTimeString()}`;
-        $('#uptime').textContent = fmt(s.uptimeSec);
-        $('#started').textContent = 'since ' + new Date(s.startedAt).toLocaleString();
-        $('#gemini').textContent = s.gemini.ok == null ? 'checking' : s.gemini.ok ? 'reachable' : 'down';
-        $('#geminiDetail').textContent = `${s.gemini.model} · ${s.gemini.detail}`;
-        $('#sessions').textContent = s.live.activeSessions;
-        $('#sessionDetail').textContent = s.live.sessions.map((x) => `${x.id} ${x.ready ? 'ready' : 'idle'} ${x.ageSec}s`).join(' · ') || 'none';
-        $('#mem').textContent = s.memoryMb.rss + ' MB';
-        $('#node').textContent = `Node ${s.node} · load ${s.host.loadavg[0]}`;
-        $('#tx').textContent = s.db.transactions + ' tx';
-        $('#dbDetail').textContent = `${s.db.tool_calls} tool calls · ${s.db.nudges} nudges`;
-        $('#lat').textContent = s.db.latency.count ? s.db.latency.p50 + ' ms' : '—';
-        $('#latDetail').textContent = s.db.latency.count ? `p90 ${s.db.latency.p90} ms · n=${s.db.latency.count}` : 'no voice turns yet';
-        $('#storage').textContent = s.storage.durable.startsWith('mongodb') ? (s.storage.connected ? 'MongoDB ✓' : 'MongoDB ✗') : 'none';
-        $('#storageDetail').textContent = s.storage.enabled ? `${s.storage.hydratedFrom === 'mongodb' ? 'restored from MongoDB' : 'seeded'} · ${s.storage.pending} pending · last sync ${s.storage.lastFlushAt ? new Date(s.storage.lastFlushAt).toLocaleTimeString() : '—'}${s.storage.lastError ? ' · ' + s.storage.lastError : ''}` : 'data resets on restart (set MONGODB_URI)';
-        const wait = s.restart.availableInSec;
-        $('#restartBtn').disabled = wait > 0;
-        $('#restartNote').textContent = wait > 0 ? `available in ${wait}s` : 'available';
-        $('#keys').textContent = (s.gemini.keys || []).map((k) => `Key ${k.key}  ${k.ok ? 'OK' : 'FAIL'}  HTTP ${k.http}${k.error ? '  ' + k.error : ''}`).join('\n') || s.gemini.detail;
-        $('#errors').textContent = s.recentErrors.map((e) => `${e.ts}  [${e.where}]  ${e.message}`).join('\n') || 'none';
-
+        const r = await fetch('/api/status' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        s = await r.json();
       } catch {
         failures++;
         $('#state').className = 'state down';
-        $('#state span').textContent = failures > 1 ? 'Down or restarting…' : 'Unreachable, retrying…';
+        $('#state span').textContent = failures > 1 ? 'Server is down or restarting… (it comes back by itself)' : 'Can\'t reach the server, retrying…';
+        return;
       }
+      failures = 0;
+      const set = (sel, fn) => { try { $(sel).textContent = fn(); } catch (e) { $(sel).textContent = '—'; console.warn(sel, e); } };
+      const healthy = s.gemini?.ok !== false;
+      $('#state').className = 'state ' + (healthy ? 'up' : 'warn');
+      $('#state span').textContent = healthy ? 'Everything is working' : 'Server is up, but it can\'t reach Gemini right now';
+      set('#sub', () => `version ${s.version} · ${s.keepAlive?.startsWith('on') ? 'always on' : 'sleeps after ~15 min idle'} · checked ${new Date().toLocaleTimeString()}`);
+      set('#uptime', () => fmt(s.uptimeSec));
+      set('#started', () => 'since ' + new Date(s.startedAt).toLocaleString());
+      set('#gemini', () => (s.gemini.ok == null ? 'checking…' : s.gemini.ok ? 'connected' : 'not reachable'));
+      set('#geminiDetail', () => `${s.gemini.model} · ${s.gemini.detail}`);
+      set('#sessions', () => s.live.activeSessions);
+      set('#sessionDetail', () => `${s.live.sharedKeySessions ?? 0} on the demo key · ${s.live.ownKeySessions ?? 0} on their own key`);
+      set('#mem', () => s.memoryMb.rss + ' MB');
+      set('#node', () => `Node ${s.node} · load ${s.host?.loadavg?.[0] ?? '—'}`);
+      set('#tx', () => s.db.transactions + ' entries');
+      set('#dbDetail', () => `${s.db.tool_calls} voice/tool actions · ${s.db.nudges} WhatsApp links`);
+      set('#lat', () => (s.db.latency?.count ? s.db.latency.p50 + ' ms' : '—'));
+      set('#latDetail', () => (s.db.latency?.count ? `typical (p50) · p90 ${s.db.latency.p90} ms · ${s.db.latency.count} turns` : 'no voice turns yet'));
+      set('#storage', () => (s.storage.durable.startsWith('mongodb') ? (s.storage.connected ? 'Saved ✓' : 'Not saving ✗') : 'Not saved'));
+      set('#storageDetail', () => (s.storage.enabled
+        ? `MongoDB · ${s.storage.pending ? s.storage.pending + ' changes waiting' : 'all changes saved'} · last save ${s.storage.lastFlushAt ? new Date(s.storage.lastFlushAt).toLocaleTimeString() : '—'}${s.storage.lastError ? ' · ' + s.storage.lastError : ''}`
+        : 'data resets on restart (set MONGODB_URI)'));
+      try {
+        const wait = s.restart.availableInSec;
+        $('#restartBtn').disabled = wait > 0;
+        $('#restartNote').textContent = wait > 0 ? `available in ${wait}s` : 'available';
+      } catch {}
+      set('#keys', () => (s.gemini.keys || []).map((k) => `Key ${k.key}  ${k.ok ? 'OK' : 'FAIL'}${k.error ? '  ' + k.error : ''}`).join('\n') || s.gemini.detail);
+      set('#errors', () => s.recentErrors.map((e) => `${new Date(e.ts).toLocaleString()}  [${e.where}]  ${e.message}`).join('\n') || 'none');
     }
     $('#refreshGemini').onclick = () => load(true);
     $('#restartForm').onsubmit = async (e) => {

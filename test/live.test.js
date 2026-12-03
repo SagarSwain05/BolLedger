@@ -164,6 +164,12 @@ test('REST + static + SSE endpoints', async () => {
   const st = await fetch(base + '/api/status').then((r) => r.json());
   assert.equal(st.ok, true); assert.ok(st.uptimeSec >= 0); assert.equal(st.gemini.predefinedKeys, 1);
   assert.doesNotMatch(JSON.stringify(st), /test-key/); // no key material in public status
+  // Contract with public/status.html: every field it renders must exist.
+  for (const path of ['uptimeSec', 'startedAt', 'version', 'keepAlive', 'node', 'host.loadavg', 'memoryMb.rss', 'gemini.model', 'gemini.detail',
+    'live.activeSessions', 'live.sharedKeySessions', 'live.ownKeySessions', 'db.transactions', 'db.tool_calls', 'db.nudges', 'db.latency',
+    'storage.durable', 'storage.enabled', 'restart.availableInSec', 'recentErrors']) {
+    assert.notEqual(path.split('.').reduce((o, k) => o?.[k], st), undefined, `status field missing: ${path}`);
+  }
   const cfg = await fetch(base + '/api/config').then((r) => r.json());
   assert.equal(cfg.sharedKeyAvailable, true);
   assert.ok(cfg.pricing.inAudio > 0);
